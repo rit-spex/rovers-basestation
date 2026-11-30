@@ -20,7 +20,8 @@ from types import SimpleNamespace
 
 from basestation.app import (AXIS_LY, AXIS_RY, HEARTBEAT_PERIOD,
                              RELEASE_BURST_FRAMES, BaseStation, StreamGate,
-                             arm_wire_state, xbox_wire_values)
+                             arm_wire_state, default_lockout_state,
+                             xbox_wire_values)
 from basestation.comms import Link
 from basestation.gamepads import N64, XBOX, Gamepads, detect_type
 from basestation.keyboard import (ARM_STATE_SIGNALS, HELD, JUST_PRESSED,
@@ -84,6 +85,27 @@ def test_spacemouse_and_keyboard_encode():
         "00 00 00 00")
 
 
+def test_spacemouse_detection_ignores_other_logitech_and_gamepad_devices():
+    from basestation.spacemouse import SpaceMouse
+
+    sm = SpaceMouse.__new__(SpaceMouse)
+    sm._product_id = CONSTANTS.SPACEMOUSE.PRODUCT_ID
+    assert sm._looks_like_spacemouse({
+        "vendor_id": 0x046D, "product_id": 0xC625,
+        "product_string": "SpacePilot", "usage_page": 0x01, "usage": 0x08})
+    assert sm._looks_like_spacemouse({
+        "vendor_id": 0x256F, "product_id": 0xC63A,
+        "product_string": "SpaceMouse Wireless",
+        "usage_page": 0x01, "usage": 0x08})
+    assert not sm._looks_like_spacemouse({
+        "vendor_id": 0x046D, "product_id": 0xC52B,
+        "product_string": "USB Receiver", "usage_page": 0x01, "usage": 0x02})
+    assert not sm._looks_like_spacemouse({
+        "vendor_id": 0x045E, "product_id": 0x0B13,
+        "product_string": "Xbox Wireless Controller",
+        "usage_page": 0x01, "usage": 0x05})
+
+
 def test_lock_all_is_removed_before_encoding():
     state = Keyboard().get_arm_state(include_local=True)
     state["lock_all_joints"] = JUST_PRESSED
@@ -117,6 +139,31 @@ def test_lock_all_without_telemetry_is_ignored():
     state["lock_all_joints"] = JUST_PRESSED
 
     wire = arm_wire_state(state, None)
+    assert set(wire.values()) == {NOT_PRESSED}
+
+
+def test_default_lockout_presses_only_the_unlocked_wrists():
+    state = dict.fromkeys(ARM_STATE_SIGNALS.values(), NOT_PRESSED)
+
+    wire, complete = default_lockout_state(state, 0b01000)
+    assert complete is True
+    assert wire[ARM_STATE_SIGNALS["toggle_joint_lock:3"]] == NOT_PRESSED
+    assert wire[ARM_STATE_SIGNALS["toggle_joint_lock:4"]] == JUST_PRESSED
+
+
+def test_default_lockout_skips_wrists_that_are_already_locked():
+    state = dict.fromkeys(ARM_STATE_SIGNALS.values(), NOT_PRESSED)
+
+    wire, complete = default_lockout_state(state, 0b11000)
+    assert complete is True
+    assert set(wire.values()) == {NOT_PRESSED}
+
+
+def test_default_lockout_waits_for_telemetry():
+    state = dict.fromkeys(ARM_STATE_SIGNALS.values(), NOT_PRESSED)
+
+    wire, complete = default_lockout_state(state, None)
+    assert complete is False
     assert set(wire.values()) == {NOT_PRESSED}
 
 
@@ -169,7 +216,7 @@ def test_reverse_mode_swaps_sticks_on_the_wire():
 
 def test_mode_combos():
     pads = make_gamepads()
-    assert pads.drive_speed == 25
+    assert pads.drive_speed == 0
     pads.handle_event(XBOX, "BTN_SELECT", 1)
     pads.handle_event(XBOX, "ABS_HAT0Y", -1)  # up
     assert pads.reverse_mode is True
@@ -179,9 +226,9 @@ def test_mode_combos():
 
     pads.handle_event(XBOX, "BTN_START", 1)
     pads.handle_event(XBOX, "ABS_HAT0Y", 1)
-    assert pads.drive_speed == 25
+    assert pads.drive_speed == 0
     pads.handle_event(XBOX, "ABS_HAT0Y", -1)
-    assert pads.drive_speed == 25
+    assert pads.drive_speed == 0
 
     pads.handle_event(XBOX, "ABS_HAT0X", -1)
     pads.handle_event(XBOX, "ABS_HAT0X", 0)
@@ -199,12 +246,12 @@ def test_mode_combos():
 def test_drive_speed_recalc_held_stick():
     pads = make_gamepads()
     pads.handle_event(XBOX, "ABS_Y", 32767)
-    assert pads.states[XBOX]["AXIS_LY"] == 125
+    assert pads.states[XBOX]["AXIS_LY"] == 100
 
     pads.handle_event(XBOX, "BTN_START", 1)
     pads.handle_event(XBOX, "ABS_HAT0X", 1)
-    assert pads.drive_speed == 50
-    assert pads.states[XBOX]["AXIS_LY"] == 150
+    assert pads.drive_speed == 25
+    assert pads.states[XBOX]["AXIS_LY"] == 125
 
 
 def test_auto_state_bumpers_clamp():
@@ -226,6 +273,19 @@ def test_quit_buttons():
     pads.handle_event(XBOX, "BTN_MODE", 1)   # Xbox home
     pads.handle_event(N64, "BTN_START", 1)   # N64 start
     assert len(quits) == 2
+
+
+def test_gamepad_disconnect_notifies_without_quitting():
+    quits, disconnects = [], []
+    pads = make_gamepads(
+        on_quit=lambda: quits.append(1),
+        on_disconnect=lambda: disconnects.append(1))
+    pads.devices["pad"] = {"name": "Xbox Wireless Controller", "type": XBOX}
+
+    pads._remove_device("pad")
+
+    assert disconnects == [1]
+    assert quits == []
 
 
 def test_n64_dpad_maps_to_buttons():
@@ -266,6 +326,17 @@ def test_keyboard_release_debounce_cancels_bounce():
     kb._release_life("pump_1")
     kb._press_life("pump_1")  # bounce within the debounce window
     assert kb.get_life_state()["pump_1"] == HELD  # release was cancelled
+
+
+def test_operator_enter_is_mode_independent():
+    kb = Keyboard()
+    kb.set_mode("nothing")      # Enter must work without a module selected
+    kb.press_operator("enter")
+    assert kb.get_operator_state()["enter"] == JUST_PRESSED
+    assert kb.get_operator_state()["enter"] == HELD
+    kb.release_operator("enter")
+    assert kb.get_operator_state()["enter"] == JUST_RELEASED
+    assert kb.get_operator_state()["enter"] == NOT_PRESSED
 
 
 def test_keyboard_scan_failure_is_unknown_not_disconnect(monkeypatch):
@@ -345,12 +416,15 @@ def test_arm_status_updates_mode_locks_and_flags():
         "arm_flags": 1 << 7,           # zenith flag
     }
     payload = ENCODER.encode_data(status, MSG.ARM_STATUS_ID)
-    assert len(payload) == 9
+    assert len(payload) == 11
     link._handle_telemetry(payload)
     link.close()
 
     assert len(received) == 1
-    assert received[0] == status | {"_message_name": "arm_status"}
+    assert received[0] == status | {
+        "_message_name": "arm_status",
+        "arm_error_message": "",
+    }
 
 
 def test_arm_status_fields_are_merged_into_telemetry():
@@ -388,6 +462,157 @@ def test_link_suppresses_duplicate_payloads():
     assert len(sent) == 4  # force bypasses suppression
 
 
+def test_link_pause_drops_sends_and_still_receives():
+    """Holding Esc mutes TX without queueing; telemetry keeps flowing."""
+    link = Link(connect=False)
+    sent = []
+    link._transmit = lambda payload, sync=False: sent.append(payload) or True
+    received = []
+    link._on_telemetry = received.append
+
+    link.pause_transmitting()
+    assert not link.transmitting
+    link.send(MSG.AUTO_STATE_ID, {"auto_state": 1})
+    link.send(MSG.HEARTBEAT_ID, {"timestamp": 1}, force=True)
+    link.send_quit()
+    assert sent == []
+
+    packet = ENCODER.encode_data({"rover_estop": True}, MSG.ROVER_ESTOP_ID)
+    link._handle_telemetry(packet)
+    assert received and received[0]["rover_estop"] is True
+
+    # Nothing was cached while muted, so the next send goes out normally.
+    link.resume_transmitting()
+    assert link.transmitting
+    link.send(MSG.AUTO_STATE_ID, {"auto_state": 1})
+    assert len(sent) == 1
+    link.close()
+
+
+def test_comms_hold_pauses_and_resumes_the_link():
+    link, sent = capture_link()
+    station = make_station(make_gamepads(), link)
+
+    BaseStation._set_comms_hold(station, True)
+    assert not link.transmitting
+    link.send(MSG.AUTO_STATE_ID, {"auto_state": 1})
+    assert sent == []
+
+    BaseStation._set_comms_hold(station, False)
+    assert link.transmitting
+    link.send(MSG.AUTO_STATE_ID, {"auto_state": 1})
+    assert len(sent) == 1
+    link.close()
+
+
+def test_device_disconnect_mutes_then_resumes_without_quitting(monkeypatch):
+    import basestation.app as appmod
+
+    monkeypatch.setattr(appmod, "DISCONNECT_MUTE_SECONDS", 0.05)
+    link, sent = capture_link()
+    station = make_station(make_gamepads(), link)
+
+    BaseStation._handle_device_disconnect(station)
+    assert not station.quitting
+    assert not link.transmitting
+    link.send(MSG.AUTO_STATE_ID, {"auto_state": 1})
+    assert sent == []
+
+    time.sleep(0.15)
+    assert link.transmitting
+    link.send(MSG.AUTO_STATE_ID, {"auto_state": 1})
+    assert len(sent) == 1
+    link.close()
+
+
+def test_escape_hold_outlasts_a_disconnect_mute(monkeypatch):
+    import basestation.app as appmod
+
+    monkeypatch.setattr(appmod, "DISCONNECT_MUTE_SECONDS", 0.05)
+    link, sent = capture_link()
+    station = make_station(make_gamepads(), link)
+
+    BaseStation._set_comms_hold(station, True)   # Esc held
+    BaseStation._handle_device_disconnect(station)
+    time.sleep(0.15)
+    assert not link.transmitting                  # disconnect window expired,
+    link.send(MSG.AUTO_STATE_ID, {"auto_state": 1})  # but Esc still holds
+    assert sent == []
+
+    BaseStation._set_comms_hold(station, False)
+    assert link.transmitting
+    link.send(MSG.AUTO_STATE_ID, {"auto_state": 1})
+    assert len(sent) == 1
+    link.close()
+
+
+def test_shutdown_cancels_disconnect_mute_but_not_escape(monkeypatch):
+    import basestation.app as appmod
+
+    monkeypatch.setattr(appmod, "DISCONNECT_MUTE_SECONDS", 60.0)
+    link, sent = capture_link()
+    station = make_station(make_gamepads(), link)
+
+    BaseStation._handle_device_disconnect(station)
+    BaseStation._cancel_disconnect_hold(station)
+    assert link.transmitting
+
+    BaseStation._set_comms_hold(station, True)   # Esc stays a total mute
+    BaseStation._cancel_disconnect_hold(station)
+    assert not link.transmitting
+    link.close()
+
+
+def test_cycle_sends_nothing_while_comms_hold_is_active():
+    pads = make_gamepads()
+    link, sent = capture_link()
+    station = make_station(pads, link)
+
+    BaseStation._set_comms_hold(station, True)
+    for _ in range(RELEASE_BURST_FRAMES + 2):
+        station.cycle()
+    assert sent == []
+
+    BaseStation._set_comms_hold(station, False)
+    station.cycle()
+    assert sent  # normal flow resumes with the current input state
+    link.close()
+
+
+def test_keyboard_comms_mute_tracks_overlapping_escape_sources():
+    keyboard = Keyboard()
+    events = []
+    keyboard.on_comms_mute = events.append
+
+    keyboard.press_comms_mute("keyboard")
+    keyboard.press_comms_mute("keyboard")   # OS key repeat
+    assert events == [True]
+
+    keyboard.press_comms_mute("sim")
+    keyboard.release_comms_mute("keyboard")
+    assert events == [True]                 # sim still holds it off
+    keyboard.release_comms_mute("sim")
+    assert events == [True, False]
+
+
+def test_tk_escape_is_hold_to_mute():
+    keyboard = Keyboard()
+    events = []
+    keyboard.on_comms_mute = events.append
+    event = SimpleNamespace(keysym="Escape", state=0, widget=None)
+
+    assert keyboard._on_tk_event(pressed=True)(event) == "break"
+    assert events == [True]
+    assert keyboard._on_tk_event(pressed=False)(event) == "break"
+    assert events == [True, False]
+
+    # Losing focus while Esc is held must not leave transmission muted.
+    keyboard._on_tk_event(pressed=True)(event)
+    assert events == [True, False, True]
+    keyboard._on_tk_focus_out(event)
+    assert events == [True, False, True, False]
+
+
 def test_heartbeat_runs_independently_of_control_loop():
     """The heartbeat must keep flowing even if cycle() never runs."""
     class FakeLink:
@@ -419,6 +644,9 @@ class _IdleSpaceMouse:
     def get_state(self):
         return dict.fromkeys(CONSTANTS.SPACEMOUSE.ALL_AXES, 0)
 
+    def is_connected(self):
+        return True
+
 
 def make_station(pads, link, keyboard=None):
     station = object.__new__(BaseStation)
@@ -428,8 +656,15 @@ def make_station(pads, link, keyboard=None):
     station.link = link
     station.telemetry_snapshot = lambda: {}
     station._gates = {name: StreamGate() for name in (
-        "xbox", "spacemouse", "keyboard", "arm_state", "auto_state")}
+        "xbox", "spacemouse", "keyboard", "arm_state", "operator",
+        "auto_state")}
     station._last_auto_state = None
+    station._default_lockout_sent = False
+    station._quit = threading.Event()
+    station._comms_holds = set()
+    station._comms_hold_lock = threading.Lock()
+    station._disconnect_timer = None
+    station._disconnect_seq = 0
     return station
 
 
@@ -461,6 +696,17 @@ def test_idle_link_sends_no_repeated_state():
     link.close()
 
 
+def test_disconnected_spacemouse_is_hidden_from_the_display():
+    """The devices panel must not show an unplugged SpaceMouse as zeros."""
+    link, sent = capture_link()
+    station = make_station(make_gamepads(), link)
+    station.spacemouse = SimpleNamespace(
+        get_state=lambda: dict.fromkeys(CONSTANTS.SPACEMOUSE.ALL_AXES, 0),
+        is_connected=lambda: False)
+    assert station.cycle()["spacemouse"] is None
+    link.close()
+
+
 def test_release_sends_zero_burst_then_goes_quiet():
     """A released stick publishes explicit zero drive, then stops sending.
 
@@ -469,6 +715,7 @@ def test_release_sends_zero_burst_then_goes_quiet():
     goes quiet so an autonomous drive source is not fought by neutral frames.
     """
     pads = make_gamepads()
+    pads.drive_speed = 100
     link, sent = capture_link()
     station = make_station(pads, link)
 
@@ -527,6 +774,34 @@ def test_arm_edge_once_held_streams_release_bursts():
         station.cycle()
     after = len(frames_for(sent, MSG.ARM_STATE_ID)) - before
     assert after == RELEASE_BURST_FRAMES + 1  # JUST_RELEASED + burst of idle
+    link.close()
+
+
+def test_operator_enter_streams_and_releases():
+    """Enter is global and keeps streaming while held, so a lost packet can
+    be retried; the release burst returns it to idle."""
+    keyboard = Keyboard()
+    keyboard.set_mode("nothing")  # no module selected: Enter still works
+    link, sent = capture_link()
+    station = make_station(make_gamepads(), link, keyboard=keyboard)
+
+    keyboard.press_operator("enter")
+    station.cycle()
+    frames = [ENCODER.decode_data(p)[0]
+              for p in frames_for(sent, MSG.OPERATOR_ID)]
+    assert frames and frames[-1]["enter"] == JUST_PRESSED
+
+    station.cycle()
+    frames = [ENCODER.decode_data(p)[0]
+              for p in frames_for(sent, MSG.OPERATOR_ID)]
+    assert frames[-1]["enter"] == HELD
+
+    keyboard.release_operator("enter")
+    for _ in range(RELEASE_BURST_FRAMES + 2):
+        station.cycle()
+    frames = [ENCODER.decode_data(p)[0]
+              for p in frames_for(sent, MSG.OPERATOR_ID)]
+    assert frames[-1]["enter"] == NOT_PRESSED
     link.close()
 
 

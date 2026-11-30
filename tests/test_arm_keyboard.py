@@ -94,17 +94,31 @@ def test_l_locks_all_joints_and_r_starts_rest_pipeline():
 def test_planar_and_target_lock_bindings():
     assert ARM_KEY_MAP["KEY_P"] == "toggle_planar"
     assert TK_ARM_KEY_MAP["p"] == "toggle_planar"
-    assert ARM_KEY_MAP["KEY_Q"] == "toggle_position_lock"
-    assert TK_ARM_KEY_MAP["q"] == "toggle_position_lock"
+    assert ARM_KEY_MAP["KEY_I"] == "toggle_position_lock"
+    assert TK_ARM_KEY_MAP["i"] == "toggle_position_lock"
     assert ARM_KEY_MAP["KEY_O"] == "toggle_orientation_lock"
     assert TK_ARM_KEY_MAP["o"] == "toggle_orientation_lock"
     assert ARM_KEY_MAP["KEY_Z"] == "zenith"
     assert TK_ARM_KEY_MAP["z"] == "zenith"
     assert "KEY_X" not in ARM_KEY_MAP
+    assert "KEY_Q" not in ARM_KEY_MAP
     assert Keyboard.key_for_arm("toggle_planar") == "p"
-    assert Keyboard.key_for_arm("toggle_position_lock") == "q"
+    assert Keyboard.key_for_arm("toggle_position_lock") == "i"
     assert Keyboard.key_for_arm("toggle_orientation_lock") == "o"
     assert Keyboard.key_for_arm("zenith") == "z"
+    assert Keyboard.key_for_arm("position_drive") == "?"
+
+
+def test_solenoid_uses_the_s_key():
+    assert ARM_KEY_MAP["KEY_S"] == "solenoid_strike"
+    assert TK_ARM_KEY_MAP["s"] == "solenoid_strike"
+    assert Keyboard.key_for_arm("solenoid_strike") == "s"
+
+
+def test_joint_drive_key_is_removed_from_the_basestation():
+    assert "KEY_J" not in ARM_KEY_MAP
+    assert "j" not in TK_ARM_KEY_MAP
+    assert Keyboard.key_for_arm("joint_drive") == "?"
 
 
 def test_holding_lock_all_sends_only_one_press():

@@ -25,6 +25,11 @@ bitmask, so the rover only acts on "just pressed".
 In Arm mode the Left/Right and PageUp/PageDown keys jog the arm by
 synthesizing SpaceMouse axes, while Up/Down drive the gripper.
 
+Enter is a global operator key: it is read in every mode and re-arms the
+rover after a latched heartbeat E-STOP.  Escape is a global hold-to-mute
+key: while it is down the basestation drops all outbound frames (including
+heartbeats) but keeps receiving telemetry; releasing resumes normal sending.
+
 Key releases are debounced for 50 ms because some USB/wireless keyboards
 emit spurious release+press pairs while a key is physically held.
 
@@ -82,7 +87,11 @@ TK_LIFE_KEY_MAP = {code.removeprefix("KEY_").lower(): sig
 ARM_WIRE_ACTIONS = (
     "flip",
     "home",
+    # Kept on the wire for protocol compatibility, but no key is bound:
+    # position is the implicit basestation control mode.
     "position_drive",
+    # Kept on the wire for protocol compatibility, but no key is bound:
+    # the basestation only exposes position-based arm control now.
     "joint_drive",
     "pnp_normal",
     "toggle_planar",
@@ -118,13 +127,11 @@ ARM_STATE_SIGNALS = {action: action.replace(":", "_")
 ARM_KEY_MAP = {
     "KEY_F": "flip",
     "KEY_H": "home",
-    "KEY_I": "position_drive",
-    "KEY_J": "joint_drive",
     "KEY_V": "pnp_normal",
     "KEY_P": "toggle_planar",
     "KEY_G": "guide_orientation",
-    # Q and O are the target-lock toggles; L only locks every joint.
-    "KEY_Q": "toggle_position_lock",
+    # I and O are the target-lock toggles; L only locks every joint.
+    "KEY_I": "toggle_position_lock",
     "KEY_O": "toggle_orientation_lock",
     "KEY_L": "lock_all_joints",
     "KEY_S": "solenoid_strike",
@@ -180,6 +187,18 @@ TK_ARM_JOG_KEYS = {
 # Arrow keys that the GUI fallback must not steal from text widgets.
 TK_NAV_KEYS = frozenset(TK_ARM_JOG_KEYS) | {"up", "down"}
 
+# Operator keys are global: they stay active in every module mode.  Enter
+# clears a latched rover E-STOP, so it must not depend on the life/arm maps.
+OPERATOR_SIGNALS = ("enter",)
+OPERATOR_KEY_MAP = {
+    "KEY_ENTER": "enter",
+    "KEY_KPENTER": "enter",
+}
+TK_OPERATOR_KEY_MAP = {
+    "return": "enter",
+    "kp_enter": "enter",
+}
+
 RELEASE_DEBOUNCE_SECONDS = 0.05
 
 
@@ -198,12 +217,23 @@ class Keyboard:
         self._arm_pending = set()
         self._arm_state = dict.fromkeys(ARM_ACTIONS, NOT_PRESSED)
         self._arm_release_at = {}  # action -> monotonic time release was seen
+        # Global operator keys are tracked separately so a mode change never
+        # drops an in-flight re-arm press.
+        self._operator_state = dict.fromkeys(OPERATOR_SIGNALS, NOT_PRESSED)
+        self._operator_down = dict.fromkeys(OPERATOR_SIGNALS, False)
+        self._operator_pending = set()
+        self._operator_release_pending = set()
         self._jog_axes = {}
         self._shift_down = False
         self._present = False       # a physical keyboard is enumerated
         self._tk_active = False     # the GUI fallback has produced input
         self._stop = threading.Event()
         self._release_debounce = RELEASE_DEBOUNCE_SECONDS
+        # Hold-to-mute sources: Esc is live from the evdev reader and the
+        # Tk fallback, plus the on-screen Esc keycap.  Keeping them separate
+        # means one source releasing cannot unmute while another still holds.
+        self._comms_mutes = set()
+        self.on_comms_mute = lambda _muted: None
 
     @staticmethod
     def life_zero_state() -> dict:
@@ -311,6 +341,56 @@ class Keyboard:
                 })
             return state
 
+    def get_operator_state(self) -> dict:
+        """Snapshot global operator keys and advance their transients.
+
+        These keys are mode-independent.  ``enter`` uses the same 0-3 press
+        state as the arm actions, so the rover can act on the press edge and
+        retry while the key is held.  Releases are not debounced: re-arming
+        is idempotent, unlike the arm toggles.
+        """
+        with self._lock:
+            snapshot = dict(self._operator_state)
+            # A tap shorter than one control cycle must still report a press.
+            for signal in self._operator_pending:
+                snapshot[signal] = JUST_PRESSED
+            self._operator_pending.clear()
+
+            for signal in OPERATOR_SIGNALS:
+                if self._operator_state[signal] == JUST_PRESSED:
+                    self._operator_state[signal] = HELD
+                elif self._operator_state[signal] == JUST_RELEASED:
+                    self._operator_state[signal] = NOT_PRESSED
+
+            # A release that arrived before its press was reported goes out
+            # on the next snapshot.
+            for signal in self._operator_release_pending:
+                self._operator_state[signal] = JUST_RELEASED
+            self._operator_release_pending.clear()
+            return snapshot
+
+    def press_operator(self, signal: str):
+        """Simulated operator-key press for the on-screen keyboard."""
+        with self._lock:
+            self._tk_active = True
+            self._press_operator(signal)
+
+    def release_operator(self, signal: str):
+        """Simulated operator-key release for the on-screen keyboard."""
+        with self._lock:
+            self._tk_active = True
+            self._release_operator(signal)
+
+    def press_comms_mute(self, source: str = "keyboard"):
+        """Hold transmission off for one Esc source."""
+        with self._lock:
+            self._set_comms_mute(source, True)
+
+    def release_comms_mute(self, source: str = "keyboard"):
+        """Release one Esc source; transmission resumes when none are held."""
+        with self._lock:
+            self._set_comms_mute(source, False)
+
     def arm_pressed(self) -> dict:
         """Per-action pressed state, for the basestation display."""
         with self._lock:
@@ -357,10 +437,24 @@ class Keyboard:
         """Use the GUI window as a fallback key source when focused."""
         root.bind("<KeyPress>", self._on_tk_event(pressed=True))
         root.bind("<KeyRelease>", self._on_tk_event(pressed=False))
+        # If focus leaves while Esc is held, the release event never
+        # arrives; clear the Tk hold so transmission cannot stick off.
+        root.bind("<FocusOut>", self._on_tk_focus_out, add="+")
 
     # ------------------------------------------------------------------
     # State machine
     # ------------------------------------------------------------------
+
+    def _set_comms_mute(self, source: str, muted: bool):
+        """Update one Esc source and notify only on a combined edge."""
+        was_muted = bool(self._comms_mutes)
+        if muted:
+            self._comms_mutes.add(source)
+        else:
+            self._comms_mutes.discard(source)
+        now_muted = bool(self._comms_mutes)
+        if now_muted != was_muted:
+            self.on_comms_mute(now_muted)
 
     def _reset_life_locked(self):
         self._life_state = self.life_zero_state()
@@ -423,6 +517,23 @@ class Keyboard:
                     self._arm_down.discard(action)
                     self._arm_state[action] = JUST_RELEASED
 
+    def _press_operator(self, signal):
+        self._operator_release_pending.discard(signal)
+        if not self._operator_down[signal]:
+            self._operator_state[signal] = JUST_PRESSED
+            self._operator_pending.add(signal)
+            self._operator_down[signal] = True
+
+    def _release_operator(self, signal):
+        if not self._operator_down[signal]:
+            return
+        self._operator_down[signal] = False
+        if signal in self._operator_pending:
+            # Report the press first; get_operator_state emits the release.
+            self._operator_release_pending.add(signal)
+        else:
+            self._operator_state[signal] = JUST_RELEASED
+
     def _press_jog(self, axis, sign):
         self._jog_axes[axis] = JOG_MAGNITUDE * sign
 
@@ -458,6 +569,20 @@ class Keyboard:
                     continue
 
                 with self._lock:
+                    if event.code == "KEY_ESC":
+                        # Hold to mute all transmission; release resumes it.
+                        self._set_comms_mute(
+                            "keyboard", event.state != 0)
+                        continue
+
+                    operator_signal = OPERATOR_KEY_MAP.get(event.code)
+                    if operator_signal is not None:
+                        if event.state == 0:
+                            self._release_operator(operator_signal)
+                        else:  # 1 = press, 2 = OS key repeat
+                            self._press_operator(operator_signal)
+                        continue
+
                     mode = self._mode
                     if mode == "life":
                         signal = LIFE_KEY_MAP.get(event.code)
@@ -512,7 +637,8 @@ class Keyboard:
         """True/False = keyboard present; None = enumeration failed.
 
         A DeviceManager rebuild can fail for a bit mid hotplug and that must
-        not be mistaken for the keyboard disconnecting (which quits the app).
+        not be mistaken for the keyboard disconnecting (which mutes TX
+        briefly rather than quitting the app).
         """
         try:
             # inputs.devices is refreshed by the gamepad monitor so rebuild
@@ -525,6 +651,18 @@ class Keyboard:
     def _on_tk_event(self, pressed):
         def _handler(event):
             with self._lock:
+                if event.keysym.lower() == "escape":
+                    self._set_comms_mute("tk", pressed)
+                    return "break"
+                operator_signal = TK_OPERATOR_KEY_MAP.get(
+                    event.keysym.lower())
+                if operator_signal is not None:
+                    self._tk_active = True
+                    if pressed:
+                        self._press_operator(operator_signal)
+                    else:
+                        self._release_operator(operator_signal)
+                    return
                 if self._mode == "life":
                     signal = TK_LIFE_KEY_MAP.get(event.keysym.lower())
                     if signal is None:
@@ -564,6 +702,10 @@ class Keyboard:
                     else:
                         self._arm_key_release(action)
         return _handler
+
+    def _on_tk_focus_out(self, _event):
+        with self._lock:
+            self._set_comms_mute("tk", False)
 
     @staticmethod
     def _tk_arm_action(event):

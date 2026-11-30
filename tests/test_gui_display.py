@@ -10,8 +10,12 @@ the rover has not sent telemetry yet."""
 
 from types import SimpleNamespace
 
-from basestation.gui import (GRAY, RED, TELEMETRY_TIMEOUT, Display,
+from basestation.gui import (GRAY, GREEN, RED, TELEMETRY_TIMEOUT, YELLOW,
+                             STATUS_ESTOPPED, STATUS_NOT_CONNECTED,
+                             STATUS_READY, Display, rover_status_style,
                              telemetry_stale)
+from basestation.keyboard import (HELD, JUST_PRESSED, JUST_RELEASED,
+                                  NOT_PRESSED)
 
 NOW = 1000.0
 
@@ -34,6 +38,20 @@ def test_telemetry_that_went_quiet_is_stale():
 def test_non_numeric_received_at_is_ignored():
     assert not telemetry_stale({"_received_at": None}, NOW)
     assert not telemetry_stale({"_received_at": "not a timestamp"}, NOW)
+
+
+def test_rover_status_is_red_until_telemetry_arrives():
+    assert rover_status_style({}) == (STATUS_NOT_CONNECTED, RED)
+
+
+def test_rover_status_is_yellow_while_estopped():
+    assert rover_status_style({"rover_estop": True}) == (
+        STATUS_ESTOPPED, YELLOW)
+
+
+def test_rover_status_is_green_when_ready():
+    assert rover_status_style({"rover_estop": False}) == (
+        STATUS_READY, GREEN)
 
 
 def _cells(line):
@@ -70,13 +88,50 @@ class FakeWidget:
         return self.options.get(key)
 
 
+def test_devices_panel_hides_a_disconnected_spacemouse():
+    display = SimpleNamespace(
+        _module_view="nothing",
+        _xbox_table=Display._xbox_table,
+        _spacemouse_table=Display._spacemouse_table,
+    )
+    content = Display._devices_content(
+        display, {"devices": {}, "states": {}, "spacemouse": None})
+    assert "SpaceMouse:" not in content
+
+    content = Display._devices_content(
+        display, {"devices": {}, "states": {}, "spacemouse": {"x": 1}})
+    assert "SpaceMouse:" in content
+
+
+def test_keyboard_panel_only_shows_keys_in_use_without_actions():
+    display = SimpleNamespace(
+        _module_view="life",
+        _xbox_table=Display._xbox_table,
+        _spacemouse_table=Display._spacemouse_table,
+    )
+    content = Display._devices_content(display, {
+        "devices": {}, "states": {}, "spacemouse": None,
+        "keyboard": {
+            "pump_1": HELD,
+            "pump_2": JUST_PRESSED,
+            "enable_science": NOT_PRESSED,
+            "auger_home": JUST_RELEASED,
+        },
+    })
+    assert "Keyboard:" in content
+    assert "[1]" in content and "[2]" in content
+    # Only the keys, never their actions or signal names.
+    for hidden in ("enable_science", "pump_1", "pump_2", "[H]"):
+        assert hidden not in content
+
+
 def test_reset_display_clears_sidebar_and_module_panel():
     """Stale telemetry must clear rover state but keep local input devices."""
     text_writes = []
     resets = []
     display = SimpleNamespace(
-        _indicators={"Rover": FakeWidget()},
-        _indicator_labels={"Rover": FakeWidget("OK")},
+        _indicators={"Rover Status": FakeWidget()},
+        _indicator_labels={"Rover Status": FakeWidget("Ready")},
         speed_boxes={25: FakeWidget()},
         mode_boxes={0: FakeWidget()},
         comm_label=FakeWidget("Connected"),
@@ -95,8 +150,9 @@ def test_reset_display_clears_sidebar_and_module_panel():
     Display._reset_display(display)
 
     # Far-left status reset.
-    assert display._indicators["Rover"].background == RED
-    assert display._indicator_labels["Rover"].cget("text") == ""
+    assert display._indicators["Rover Status"].background == RED
+    assert display._indicator_labels["Rover Status"].cget("text") == (
+        STATUS_NOT_CONNECTED)
     assert display.speed_boxes[25].background == GRAY
     assert display.mode_boxes[0].background == GRAY
     assert display.comm_label.cget("text") == "-"

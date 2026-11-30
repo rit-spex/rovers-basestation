@@ -33,6 +33,17 @@ source .venv/bin/activate       # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
+On Linux, install the SpaceMouse udev rule so the HID reader can open
+the device without root:
+
+```bash
+sudo cp tools/spacemouse.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=usb
+```
+
+Replug the SpaceMouse after installing the rule.
+
 ## Running
 
 ```bash
@@ -89,53 +100,75 @@ SpaceMouse (sent to the rover over the normal link):
 python -m basestation --sim-inputs --real-spacemouse
 ```
 
-The main basestation Arm panel shows a joint table with each joint's
-current angle, motor lock (`X`), and active homing (`X`), an end-effector
-pose table (Cartesian XYZ and roll/pitch/yaw), and colored mode/status
-chips for Pick and Place, Flipped, Planar, Zenith, Homing, Flipping, Joint Drive,
-position/orientation locks, gripper drive, and the solenoid. The rover
-publishes the measured pose in the `arm_pose` telemetry packet; until the
-first one arrives the pose table shows placeholders.
+### SpacePilot LCD
+
+The SpacePilot's 240x64 monochrome LCD is driven through the optional
+[jtsiomb/3dxdisp](https://github.com/jtsiomb/3dxdisp) library. Prepare the
+Pi once:
+
+```bash
+./tools/setup_spacemouse_lcd.sh
+```
+
+That script installs the build dependencies, writes
+`/etc/udev/rules.d/3dxdisp.rules` for USB ID `046d:c625`, compiles
+`lib3dxdisp.so` (upstream only builds a static archive), and runs
+`ldconfig`. Pillow comes from `requirements.txt`. Then:
+
+```bash
+python -m basestation                  # LCD status starts automatically
+python tools/spacemouse_lcd.py --probe     # library + device check
+python tools/spacemouse_lcd.py --text "hello rover"
+```
+
+The live screen refreshes once per second. In Arm mode it shows a
+four-column split: SpaceMouse axes, joint angles with per-joint lock and
+homing icons, mode/limit buttons, and action/state rows. Other modes show
+the link, drive speed, SpaceMouse axes, and Xbox sticks. While the rover is
+E-stopped, or before telemetry arrives and after it goes stale (2.5 s), the
+whole screen shows a centered `RIT SPEX Rovers` splash. `tdx_update` is a
+burst of blocking HID feature reports, so it runs on its own thread and never
+on the 40 ms control loop. Everything is optional: without the library,
+Pillow, or the device the basestation logs it and keeps running.
+
+The main basestation Arm panel shows a numbered joint table with each
+joint's current angle, motor lock (`X`), and a `MOVE` flag that lights
+when the angle changed in the last 0.25 seconds, an end-effector pose
+table (Cartesian XYZ and roll/pitch/yaw), and colored key/status chips for
+limit types, target locks, and actions. Mode toggles (Planar and the target
+locks) latch on the key edge and stay green after release; rover telemetry
+still resyncs them. The rover publishes the measured pose in the `arm_pose`
+telemetry packet; until the first one arrives the pose table shows
+placeholders.
 
 Example readout with the rover connected (angles in degrees, pose position
 in inches, rotation in degrees):
 
 ```
-JOINT    ANGLE LOCK HOME
-Base      12.3  [x]  [ ]
-Shldr    -45.0  [ ]  [x]
-Elbow     67.9  [ ]  [ ]
-WstBnd    12.0  [ ]  [ ]
-WstTst    -8.0  [x]  [ ]
-Gripper   25.0  [ ]  [ ]
+  # JOINT   ANGLE LOCK MOVE
+  1 Base     12.3  [x]  [ ]
+  2 Shldr   -45.0  [ ]  [x]
+  3 Elbow    67.9  [ ]  [ ]
+  4 WstBnd   12.0  [ ]  [ ]
+  5 WstTst   -8.0  [x]  [ ]
+  6 Gripper  25.0  [ ]  [ ]
 
 ERROR: -----
 
-Limit Types
-F     Flipped    [OFF]
-P     Planar     [OFF]
-Z     Zenith     [OFF]
-
-Drive Modes
-I     Position   [ON ]
-J     Joint      [OFF]
+Limits & Locks
+[F] Flipped   | [P] Planar
+[I] Pos Lock  | [O] Ori Lock
 
 Actions
-F     Flipping   [OFF]
-H     Homing All [OFF]
-G     Guide      [ON ]
-R     Rest       [OFF]
--     Solenoid   [OFF]
-
-Target Locks
-Q     Pos Lock   [OFF]
-O     Ori Lock   [ON ]
+[F] Flipping  | [H] Home All
+[G] Guide     | [R] Rest
+[Z] Zenith    | [S] Solenoid
 
 Lock: 1-5   Lock All: L
 Home: Shift+1-5
 
 ARM TELEMETRY: LIVE
-Last Packet: 17:45:36   |  00s ago
+Last: 17:45:36   |  00s ago
 
 END EFFECTOR POSE
 |A|    X |     Y |     Z |
@@ -185,8 +218,10 @@ is reachable it falls back to the headless display automatically.
 | hold SELECT + D-pad up/down | reverse mode on/off |
 | hold START + D-pad left/right | decrease/increase drive speed by 25% |
 | Xbox HOME or N64 START | quit (sends QUIT to the rover) |
+| hold Esc (keyboard or Sim Inputs keycap) | stop transmitting to the rover; release to resume |
+| keyboard Enter | re-arm the rover after a heartbeat E-STOP (works in every mode) |
 | keyboard Q W S H E R 1-4 Z X C V B | life detection controls (Life Detection mode) |
-| keyboard F / H / I / J / V / P / G / Q / O | arm flip / home / position drive / joint drive / PnP / planar / guide / position lock / orientation lock (Arm mode) |
+| keyboard F / H / V / P / G / I / O | arm flip / home / PnP / planar / guide / position lock / orientation lock (Arm mode) |
 | keyboard Z | zenith straight-up test pose (Arm mode) |
 | keyboard L | lock all joints; locks only, never unlocks (Arm mode) |
 | keyboard R | Rest mode placeholder, rules TBD (Arm mode) |
@@ -197,19 +232,42 @@ is reachable it falls back to the headless display automatically.
 | keyboard Up / Down | drive the gripper (Arm mode) |
 | SpaceMouse | 6DOF arm control |
 
+Drive speed starts at **0%**, so the sticks stay neutral until you hold
+START + D-pad right to raise it.
+
 Keyboard settings follow the selected module mode: Life Detection mode uses
 the life keys, Arm mode uses the arm bindings derived from
 `invKin202627` (camera and test-overlay keys stay local and are not sent).
 The basestation owns the key-to-action map: arm actions are sent over the
 link as per-action press states (0 = idle, 1 = just pressed, 2 = held,
 3 = just released), not as a key bitmask, so the rover only reacts to
-"just pressed". The radio is one shared channel, so idle state is not sent:
+"just pressed". Enter is a global operator key: it is sent on the `operator` message
+regardless of the selected mode and clears a heartbeat E-STOP on the rover.
+The rover only accepts it while heartbeats are live, so press Enter again
+after the link recovers. A hardware/Teensy E-STOP is not cleared by Enter.
+
+The radio is one shared channel, so idle state is not sent:
 a stream (Xbox drive, SpaceMouse, keyboard, arm states) is sent every cycle
 while it is active, and when it returns to idle the idle value is repeated for
 a short burst (5 frames) so a dropped frame cannot leave the rover holding the
 last drive command or held jog. Edges and auto-state changes go out once as
 they happen. `L` is basestation-only: it is never encoded into `arm_state`, and
 is expanded into the individual joint-lock actions before transmission.
+
+Holding Esc mutes everything the basestation transmits, including heartbeats.
+Frames produced while it is held are dropped, not queued, so releasing Esc
+resumes normal sending with the current input state; nothing is replayed.
+Telemetry is still received and shown while muted. Holding Esc past the
+rover's heartbeat timeout latches its normal heartbeat E-STOP on purpose;
+after releasing, press Enter to re-arm. Esc never quits or closes the
+basestation.
+
+If an input device disconnects, the basestation no longer quits. It stops
+transmitting for 5 seconds (including heartbeats) while still receiving
+telemetry, then resumes normal sending. This is long enough for the rover's
+1 s heartbeat timeout to latch its E-STOP, so press Enter to re-arm after the
+window. A second disconnect restarts the 5 second window; reconnecting early
+does not shorten it.
 
 The Gazebo rover stack takes a `robot_config` launch argument (`drivebase`,
 `arm_drivebase`, or `life_drivebase`) and reports it over telemetry.
@@ -221,7 +279,9 @@ base within +/-5 deg`. The rover sends the error code and argument in the
 clears on the next successful arm command, and re-appears on every repeated
 press of a failing key.
 
-Unplugging any input device also quits, which stops the rover this is intended and for safety.
+Unplugging an input device pauses transmission for 5 seconds instead of
+quitting; the app keeps running and receiving telemetry. Xbox HOME, N64
+START, closing the window, and Ctrl+C still quit and send QUIT.
 
 ## Module map
 
@@ -230,6 +290,7 @@ basestation/
   app.py         control loop + main()
   gamepads.py    Xbox/N64 reading, mode flags, hotplug
   spacemouse.py  SpaceMouse HID reader
+  spacemouse_lcd.py  SpacePilot LCD driver (ctypes + Pillow)
   keyboard.py    life/arm keys with press states
   simulated_input_devices.py  simulated controllers + panel (--sim-inputs)
   arm_view/      standalone 3D renderer (not wired into the app)
@@ -237,7 +298,8 @@ basestation/
   gui.py         tkinter GUI + headless fallback
   gui_arm_elements.py  Arm panel: joint table, pose, modes, errors
   protocol.py    shared rovers-protocol import shim
-tools/           debug_gamepad.py, gps_reader.py
+tools/           debug_gamepad.py, gps_reader.py, spacemouse_lcd.py,
+                 setup_spacemouse_lcd.sh
 auto_boot/       boot helper + systemd service (starts the GUI)
 tests/           wire-format and behavior tests
 ```

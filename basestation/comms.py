@@ -48,6 +48,9 @@ class Link:
             for msg_id, msg in self.encoder.get_messages().items()
         }
         self._stop = threading.Event()
+        # Momentary TX gate: while set, outbound frames are dropped instead
+        # of queued.  Receiving stays live so telemetry still updates.
+        self._tx_paused = threading.Event()
         self._xbee = None
         self._remote = None
         self._udp = None
@@ -81,8 +84,22 @@ class Link:
     # Sending
     # ------------------------------------------------------------------
 
+    def pause_transmitting(self):
+        """Drop all outbound frames until resume_transmitting()."""
+        self._tx_paused.set()
+
+    def resume_transmitting(self):
+        """Allow outbound frames again after pause_transmitting()."""
+        self._tx_paused.clear()
+
+    @property
+    def transmitting(self) -> bool:
+        return not self._tx_paused.is_set()
+
     def send(self, message_id: int, values: dict, force: bool = False) -> bool:
         """Encode and transmit one message. Returns True if handled."""
+        if self._tx_paused.is_set():
+            return False
         payload = self.encoder.encode_data(values, message_id)
         if not force and self._last.get(message_id) == payload:
             return True  # duplicate suppressed
@@ -97,6 +114,9 @@ class Link:
 
     def send_quit(self):
         """Tell the rover to stop. Retried because it is the critical one."""
+        if self._tx_paused.is_set():
+            log.info("Quit message suppressed: transmission paused")
+            return
         payload = self.encoder.encode_data({}, MSG.QUIT_ID)
         for _ in range(QUIT_SEND_ATTEMPTS):
             if self._transmit(payload, sync=True):
@@ -116,6 +136,8 @@ class Link:
         dropping a teleop frame is preferable to stalling the control loop
         and its heartbeat.
         """
+        if self._tx_paused.is_set():
+            return False
         try:
             if self._udp is not None:
                 self._udp.sendto(payload, (COMM.UDP_HOST, COMM.UDP_ROVER_PORT))

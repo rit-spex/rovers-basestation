@@ -28,8 +28,9 @@ import socket
 import threading
 from math import floor
 
-from basestation.gamepads import (AXIS_MAX, AXIS_MIN, DEADBAND, N64, NEUTRAL,
-                                  XBOX, XBOX_STICKS, _defaults)
+from basestation.gamepads import (AXIS_MAX, AXIS_MIN, DEADBAND,
+                                  DRIVE_SPEED_DEFAULT, N64, NEUTRAL, XBOX,
+                                  XBOX_STICKS, _defaults)
 from basestation.keyboard import (ARM_KEY_MAP, ARM_NUMBER_MAP, LIFE_KEYS,
                                   Keyboard)
 from basestation.keyboard import LIFE_SIGNALS
@@ -87,7 +88,7 @@ class SimGamepads:
             "sim-n64": {"name": "Simulated N64 Controller", "type": N64},
         }
         self.n64_enabled = False
-        self.drive_speed = CONSTANTS.DRIVE_SPEED.DEFAULT
+        self.drive_speed = DRIVE_SPEED_DEFAULT
         self.reverse_mode = False
         self.auto_state = CONSTANTS.AUTO_STATE.MIN
         self._stick_values = {signal: 0.0 for signal in XBOX_STICKS.values()}
@@ -283,8 +284,8 @@ class SimulatorWindow:
             ttk.Label(
                 real,
                 text="Using the physical SpaceMouse over HID.\n"
-                     "Move the puck to send axes; press its buttons to "
-                     "home / toggle joint drive.",
+                     "Move the puck to send axes; the device readout shows "
+                     "its button state.",
             ).pack(anchor="w")
             notebook.add(real, text="SpaceMouse")
         self._keyboard_tab = self._build_keyboard(notebook)
@@ -516,6 +517,27 @@ class SimulatorWindow:
             for button in buttons:
                 self._clear_key_button(button)
 
+        # Enter is a global operator key (heartbeat E-STOP re-arm), so it is
+        # live in every mode, including when no module is selected.
+        for button in self._key_buttons.get("Enter", ()):
+            self._enable_key_button(button)
+            button.bind(
+                "<ButtonPress-1>",
+                lambda _event: self.keyboard.press_operator("enter"))
+            button.bind(
+                "<ButtonRelease-1>",
+                lambda _event: self.keyboard.release_operator("enter"))
+
+        # Esc is also global: hold it down to mute all rover transmission.
+        for button in self._key_buttons.get("Esc", ()):
+            self._enable_key_button(button)
+            button.bind(
+                "<ButtonPress-1>",
+                lambda _event: self.keyboard.press_comms_mute("sim"))
+            button.bind(
+                "<ButtonRelease-1>",
+                lambda _event: self.keyboard.release_comms_mute("sim"))
+
         if self._mode == "life":
             self._keyboard_hint.config(
                 text="Blue keys send life-detection commands; grey keys "
@@ -532,8 +554,8 @@ class SimulatorWindow:
         elif self._mode == "arm":
             self._keyboard_hint.config(
                 text="Blue keys send arm commands. "
-                     "F flip, H home, I position, J joint, V PnP, P planar, "
-                     "G guide, Q pos lock, O ori lock, L locks all joints, "
+                     "F flip, H home, V PnP, P planar, "
+                     "G guide, I pos lock, O ori lock, L locks all joints, "
                      "R rest (future), S solenoid, Z zenith. Shift+1-5 homes "
                      "one joint; 1-5 toggles its lock. Hold Left/Right to "
                      "jog the base, PgUp/PgDn for the elbow; Up/Down drive "
