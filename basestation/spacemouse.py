@@ -12,9 +12,10 @@
 A background thread opens the device, reads reports, and keeps the latest
 state under the protocol signal names (x, y, z, rx, ry, rz, buttons).
 Reconnects automatically; calls on_disconnect when the device goes away.
-On Linux it falls back to reading the ``/dev/hidraw*`` node directly when
-the installed HID binding cannot open the device (for example because the
-libusb backend has no permission for ``/dev/bus/usb``).
+On Linux it prefers the kernel ``/dev/hidraw*`` node and falls back to the
+installed HID binding when that node is unavailable.  Using hidraw leaves
+the USB interface bound so other HID consumers (the SpacePilot LCD) can
+open the same device.
 
 Sign conventions are owned here: raw HID values are multiplied by
 ``_AXIS_SIGNS`` before the noise filter, so everything downstream (GUI,
@@ -25,6 +26,7 @@ identity signs to avoid a second inversion.
 import logging
 import os
 import struct
+import sys
 import threading
 from collections import deque
 
@@ -52,6 +54,8 @@ _AXIS_SIGNS = {
 _FILTER_LENGTH = 5  # ponytail: fixed noise-filter window, tune if too laggy
 _RECONNECT_SECONDS = 2.0
 _HIDRAW_SYSFS = "/sys/class/hidraw"
+# Linux hidraw allows multiple readers; libusb claims the interface.
+_HIDRAW_FIRST = sys.platform.startswith("linux")
 
 
 class SpaceMouse:
@@ -125,9 +129,19 @@ class SpaceMouse:
             self._close()
 
     def _open(self) -> bool:
-        device, info = self._open_hidapi()
-        if device is None:
+        # On Linux, prefer the kernel hidraw node.  hidapi's libusb backend
+        # claims the USB interface and can detach the kernel driver, which
+        # makes the SpacePilot LCD library (also hidraw-based) fail even
+        # though the SpaceMouse itself still reads.  hidraw allows multiple
+        # readers, so the LCD and the axis reader can coexist.
+        if _HIDRAW_FIRST:
             device, info = self._open_hidraw()
+            if device is None:
+                device, info = self._open_hidapi()
+        else:
+            device, info = self._open_hidapi()
+            if device is None:
+                device, info = self._open_hidraw()
         if device is None:
             self._warn_open_failure()
             return False

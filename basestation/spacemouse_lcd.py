@@ -452,12 +452,14 @@ class SpacePilotLCD:
                 self._disabled = True
                 return False
             if self._lib.tdx_open() != 0:
-                log.warning("SpacePilot LCD found but could not be opened; "
-                            "check the hidraw permissions/udev rule "
-                            "(see tools/setup_spacemouse_lcd.sh)")
+                log.warning("SpacePilot LCD found but tdx_open failed "
+                            "(library %s); check the udev rule and that no "
+                            "other reader has claimed the USB interface",
+                            self._library_path)
                 self._disabled = True
                 return False
             self._open = True
+            log.info("SpacePilot LCD ready (%s)", self._library_path)
             # Clear whatever a previous run left on the screen.
             self._lib.tdx_clear(0)
             self._lib.tdx_update()

@@ -79,3 +79,33 @@ def test_hidraw_node_is_accepted_as_a_spacemouse():
         return  # no device on this machine; detection is covered above
     assert sm._looks_like_spacemouse(
         next(i for i in info if i["vendor_id"] == 0x256F))
+
+
+def _record_openers(monkeypatch, sm, hidraw_first):
+    calls = []
+
+    def opener(name, result):
+        def call():
+            calls.append(name)
+            return result
+        return call
+
+    monkeypatch.setattr(spacemouse, "_HIDRAW_FIRST", hidraw_first)
+    monkeypatch.setattr(sm, "_open_hidraw", opener("hidraw", (None, None)))
+    monkeypatch.setattr(sm, "_open_hidapi", opener("hidapi", (None, None)))
+    monkeypatch.setattr(sm, "_warn_open_failure", lambda: None)
+    return calls
+
+
+def test_linux_tries_hidraw_before_hidapi(monkeypatch):
+    sm = SpaceMouse()
+    calls = _record_openers(monkeypatch, sm, hidraw_first=True)
+    assert not sm._open()
+    assert calls == ["hidraw", "hidapi"]
+
+
+def test_non_linux_tries_hidapi_before_hidraw(monkeypatch):
+    sm = SpaceMouse()
+    calls = _record_openers(monkeypatch, sm, hidraw_first=False)
+    assert not sm._open()
+    assert calls == ["hidapi", "hidraw"]
