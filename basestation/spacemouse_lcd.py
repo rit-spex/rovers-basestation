@@ -36,7 +36,11 @@ LCD_WIDTH = 240
 LCD_HEIGHT = 64
 FRAME_BYTES = LCD_WIDTH * LCD_HEIGHT  # tdx_blit takes one byte per pixel
 DEFAULT_LIBRARY = "/usr/local/lib/lib3dxdisp.so"
-SPLASH_TEXT = "RIT SPEX Rovers"
+SPLASH_TEXT = "RIT SPEX ROVERS"
+SPLASH_SUBTITLE = "Basestation"
+# Status text is readable at 3 Hz without saturating the LCD's HID path.
+LCD_REFRESH_HZ = 3.0
+LCD_REFRESH_PERIOD = 1.0 / LCD_REFRESH_HZ
 # Keep in sync with gui.TELEMETRY_TIMEOUT.
 TELEMETRY_TIMEOUT_SECONDS = 2.5
 
@@ -146,16 +150,20 @@ def encode_frame(image) -> bytes:
                  for value in raw for bit in range(7, -1, -1))
 
 
-def load_font(size: int):
+def load_font(size: int, bold: bool = False):
     """DejaVu Sans Mono when present, else Pillow's built-in font."""
     _require_pillow()
-    try:
-        return ImageFont.truetype("DejaVuSansMono.ttf", size)
-    except OSError:
+    names = ("DejaVuSansMono-Bold.ttf",) if bold else ()
+    names += ("DejaVuSansMono.ttf",)
+    for name in names:
         try:
-            return ImageFont.load_default(size=size)  # Pillow >= 10.1
-        except TypeError:
-            return ImageFont.load_default()
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=size)  # Pillow >= 10.1
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def render_lines(lines, font_size: int = 11):
@@ -172,16 +180,25 @@ def render_lines(lines, font_size: int = 11):
     return image
 
 
-def render_splash(text: str = SPLASH_TEXT):
+def render_splash(text: str = SPLASH_TEXT,
+                  subtitle: str = SPLASH_SUBTITLE):
     """Centered title used while the rover is offline or E-stopped."""
     _require_pillow()
     image = Image.new("1", (LCD_WIDTH, LCD_HEIGHT), 0)
     draw = ImageDraw.Draw(image)
-    font = load_font(16)
-    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
-    x = (LCD_WIDTH - (right - left)) // 2 - left
-    y = (LCD_HEIGHT - (bottom - top)) // 2 - top
-    draw.text((x, y), text, font=font, fill=1)
+
+    lines = []
+    for line, font in ((text, load_font(16, bold=True)),
+                       (subtitle, load_font(11))):
+        left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+        lines.append((line, font, left, top, right - left, bottom - top))
+
+    gap = 2
+    y = (LCD_HEIGHT - (sum(line[5] for line in lines) + gap)) // 2
+    for line, font, left, top, width, height in lines:
+        x = (LCD_WIDTH - width) // 2 - left
+        draw.text((x, y - top), line, font=font, fill=1)
+        y += height + gap
     return image
 
 
@@ -489,11 +506,11 @@ class LCDStatusLoop:
 
     tdx_update is a burst of blocking HID feature reports, so it must stay
     off the 40 ms control loop.  publish() only stores the snapshot; the
-    worker redraws once per period.
+    worker redraws once per period (3 Hz by default).
     """
 
     def __init__(self, lcd: SpacePilotLCD | None = None,
-                 period: float = 1.0):
+                 period: float = LCD_REFRESH_PERIOD):
         self._lcd = lcd or SpacePilotLCD()
         self._period = period
         self._lock = threading.Lock()

@@ -137,6 +137,32 @@ def test_spacepilot_numbers_use_the_life_map_too():
     assert kb.get_life_state()["pump_1"] == JUST_PRESSED
     kb.set_spacepilot_buttons(0)
     assert kb.get_life_state()["pump_1"] == JUST_RELEASED
+
+
+def test_spacepilot_3d_lock_button_locks_all_joints():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons(1 << 19)         # 3D Lock (524288)
+    assert _state(kb, "lock_all_joints", include_local=True) == JUST_PRESSED
+    kb.set_spacepilot_buttons(0)
+    assert _state(kb, "lock_all_joints", include_local=True) == JUST_RELEASED
+
+
+def test_spacepilot_3d_lock_does_nothing_outside_arm_mode():
+    kb = _keyboard()
+    kb.set_mode("life")
+    kb.set_spacepilot_buttons(1 << 19)
+    assert _state(kb, "lock_all_joints", include_local=True) == NOT_PRESSED
+
+
+def test_spacepilot_escape_button_holds_comms_mute():
+    kb = _keyboard()
+    events = []
+    kb.on_comms_mute = events.append
+    kb.set_spacepilot_buttons(1 << 10)         # Esc (1024)
+    assert events == [True]
+    kb.set_spacepilot_buttons(0)
+    assert events == [True, False]
     assert ARM_JOG_KEYS["KEY_LEFT"] == ("rz", 1)
     assert TK_ARM_JOG_KEYS["right"] == ("rz", -1)
 

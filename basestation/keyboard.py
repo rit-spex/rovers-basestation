@@ -23,16 +23,17 @@ key map and sends each action's press state (0-3) instead of a key
 bitmask, so the rover only acts on "just pressed".
 
 SpacePilot buttons are bridged through the same key handler: number
-buttons 1-6, Shift, and Top/Front behave exactly like the matching
-keyboard keys in whichever mode is active.
+buttons 1-6, Shift, Top/Front, Esc, and 3D Lock behave exactly like the
+matching keyboard keys in whichever mode is active.
 
 In Arm mode the Left/Right and PageUp/PageDown keys jog the arm by
 synthesizing SpaceMouse axes, while Up/Down drive the gripper.
 
 Enter is a global operator key: it is read in every mode and re-arms the
-rover after a latched heartbeat E-STOP.  Escape is a global hold-to-mute
-key: while it is down the basestation drops all outbound frames (including
-heartbeats) but keeps receiving telemetry; releasing resumes normal sending.
+rover after a latched heartbeat E-STOP; it takes three quick presses.
+Escape is a global hold-to-mute key: while it is down the basestation drops
+all outbound frames (including heartbeats) but keeps receiving telemetry;
+releasing resumes normal sending.
 
 Key releases are debounced for 50 ms because some USB/wireless keyboards
 emit spurious release+press pairs while a key is physically held.
@@ -195,7 +196,7 @@ TK_NAV_KEYS = frozenset(TK_ARM_JOG_KEYS) | {"up", "down"}
 # keyboard, so number and Shift behave exactly like their keyboard
 # counterparts: life pumps, arm joint locks, and Shift+number homing.
 # The Top and Front view buttons act as Up/Down, which drive the gripper
-# in Arm mode.
+# in Arm mode.  Esc is hold-to-mute and 3D Lock is the L lock-all key.
 SPACEPILOT_BUTTON_KEYS = {
     0: "KEY_1",
     1: "KEY_2",
@@ -205,18 +206,24 @@ SPACEPILOT_BUTTON_KEYS = {
     5: "KEY_6",
     6: "KEY_UP",       # Top (T)
     9: "KEY_DOWN",     # Front (F)
+    10: "KEY_ESC",     # Esc (hold to mute transmission)
     12: "KEY_LEFTSHIFT",
+    19: "KEY_L",       # 3D Lock: lock all joints in Arm mode
 }
 SPACEPILOT_BUTTON_MASK = 0xFFFFFF
 SPACEPILOT_SHIFT_BIT = 12
 # Apply the modifier before keys pressed in the same report, and release
 # modified keys before the modifier.
-SPACEPILOT_PRESS_ORDER = (12, 0, 1, 2, 3, 4, 5, 6, 9)
-SPACEPILOT_RELEASE_ORDER = (0, 1, 2, 3, 4, 5, 6, 9, 12)
+SPACEPILOT_PRESS_ORDER = (12, 0, 1, 2, 3, 4, 5, 6, 9, 10, 19)
+SPACEPILOT_RELEASE_ORDER = (0, 1, 2, 3, 4, 5, 6, 9, 10, 19, 12)
 
 # Operator keys are global: they stay active in every module mode.  Enter
 # clears a latched rover E-STOP, so it must not depend on the life/arm maps.
+# It only fires after a quick triple-click to avoid accidental re-arms.
 OPERATOR_SIGNALS = ("enter",)
+OPERATOR_TRIPLE_CLICK_SIGNALS = ("enter",)
+OPERATOR_CLICK_COUNT = 3
+OPERATOR_CLICK_WINDOW_SEC = 2.0
 OPERATOR_KEY_MAP = {
     "KEY_ENTER": "enter",
     "KEY_KPENTER": "enter",
@@ -248,6 +255,8 @@ class Keyboard:
         # drops an in-flight re-arm press.
         self._operator_state = dict.fromkeys(OPERATOR_SIGNALS, NOT_PRESSED)
         self._operator_down = dict.fromkeys(OPERATOR_SIGNALS, False)
+        self._operator_armed = dict.fromkeys(OPERATOR_SIGNALS, False)
+        self._operator_clicks = {signal: [] for signal in OPERATOR_SIGNALS}
         self._operator_pending = set()
         self._operator_release_pending = set()
         self._jog_axes = {}
@@ -376,8 +385,9 @@ class Keyboard:
 
         These keys are mode-independent.  ``enter`` uses the same 0-3 press
         state as the arm actions, so the rover can act on the press edge and
-        retry while the key is held.  Releases are not debounced: re-arming
-        is idempotent, unlike the arm toggles.
+        retry while the key is held.  It only enters that state after a quick
+        triple-click (see ``OPERATOR_CLICK_COUNT``).  Releases are not
+        debounced: re-arming is idempotent, unlike the arm toggles.
         """
         with self._lock:
             snapshot = dict(self._operator_state)
@@ -466,9 +476,9 @@ class Keyboard:
     def set_spacepilot_buttons(self, buttons):
         """Bridge a SpacePilot button mask to the keyboard key maps.
 
-        Number buttons 1-6, Shift, and Top/Front are translated to the
-        matching keyboard codes, so the active mode decides what they do
-        instead of a second binding table living here.
+        Number buttons 1-6, Shift, Top/Front, Esc, and 3D Lock are
+        translated to the matching keyboard codes, so the active mode decides
+        what they do instead of a second binding table living here.
         """
         buttons = int(buttons or 0) & SPACEPILOT_BUTTON_MASK
         with self._lock:
@@ -480,11 +490,13 @@ class Keyboard:
             for bit in SPACEPILOT_RELEASE_ORDER:
                 if changed & (1 << bit) and not (buttons & (1 << bit)):
                     self._handle_key_locked(
-                        SPACEPILOT_BUTTON_KEYS[bit], False)
+                        SPACEPILOT_BUTTON_KEYS[bit], False,
+                        source="spacepilot")
             for bit in SPACEPILOT_PRESS_ORDER:
                 if changed & (1 << bit) and buttons & (1 << bit):
                     self._handle_key_locked(
-                        SPACEPILOT_BUTTON_KEYS[bit], True)
+                        SPACEPILOT_BUTTON_KEYS[bit], True,
+                        source="spacepilot")
 
     def bind_tkinter(self, root):
         """Use the GUI window as a fallback key source when focused."""
@@ -572,15 +584,31 @@ class Keyboard:
 
     def _press_operator(self, signal):
         self._operator_release_pending.discard(signal)
-        if not self._operator_down[signal]:
-            self._operator_state[signal] = JUST_PRESSED
-            self._operator_pending.add(signal)
-            self._operator_down[signal] = True
+        if self._operator_down[signal]:
+            return  # ignore key repeat: only rising edges count as clicks
+        self._operator_down[signal] = True
+
+        if signal in OPERATOR_TRIPLE_CLICK_SIGNALS:
+            now = time.monotonic()
+            clicks = [seen for seen in self._operator_clicks[signal]
+                      if now - seen <= OPERATOR_CLICK_WINDOW_SEC]
+            clicks.append(now)
+            if len(clicks) < OPERATOR_CLICK_COUNT:
+                self._operator_clicks[signal] = clicks
+                return
+            self._operator_clicks[signal] = []
+
+        self._operator_armed[signal] = True
+        self._operator_state[signal] = JUST_PRESSED
+        self._operator_pending.add(signal)
 
     def _release_operator(self, signal):
         if not self._operator_down[signal]:
             return
         self._operator_down[signal] = False
+        if not self._operator_armed[signal]:
+            return
+        self._operator_armed[signal] = False
         if signal in self._operator_pending:
             # Report the press first; get_operator_state emits the release.
             self._operator_release_pending.add(signal)
@@ -620,19 +648,20 @@ class Keyboard:
                     self._handle_key_locked(
                         event.code, event.state != 0)
 
-    def _handle_key_locked(self, code, pressed):
+    def _handle_key_locked(self, code, pressed, source="keyboard"):
         """Apply one key edge to the active mode's map.
 
         The evdev reader and the SpacePilot button bridge both call this,
         so a SpacePilot button follows exactly the same bindings as the
-        matching keyboard key.
+        matching keyboard key.  ``source`` only separates hold-to-mute
+        presses so overlapping Esc sources release independently.
         """
         if code in ("KEY_LEFTSHIFT", "KEY_RIGHTSHIFT"):
             self._shift_down = pressed
             return
         if code == "KEY_ESC":
             # Hold to mute all transmission; release resumes it.
-            self._set_comms_mute("keyboard", pressed)
+            self._set_comms_mute(source, pressed)
             return
 
         operator_signal = OPERATOR_KEY_MAP.get(code)

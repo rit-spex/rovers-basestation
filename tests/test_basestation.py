@@ -302,7 +302,8 @@ def test_display_sticks_track_input_at_zero_drive_speed():
     pads.handle_event(XBOX, "ABS_Y", 32767)
     snap = station.cycle()
 
-    assert snap["states"][XBOX][AXIS_LY] == 200
+    assert snap["states"][XBOX][AXIS_LY] == 100
+    assert snap["raw_sticks"][AXIS_LY] == pytest.approx(1.0)
     # The rover still receives neutral, so 0% drive speed wins on the wire.
     wire = ENCODER.decode_data(frames_for(sent, MSG.XBOX_ID)[-1])[0]
     assert wire[AXIS_LY] == 0.0
@@ -383,15 +384,35 @@ def test_keyboard_release_debounce_cancels_bounce():
     assert kb.get_life_state()["pump_1"] == HELD  # release was cancelled
 
 
-def test_operator_enter_is_mode_independent():
+def test_operator_enter_requires_triple_click():
     kb = Keyboard()
     kb.set_mode("nothing")      # Enter must work without a module selected
-    kb.press_operator("enter")
+
+    for _ in range(2):
+        kb.press_operator("enter")
+        kb.release_operator("enter")
+        assert kb.get_operator_state()["enter"] == NOT_PRESSED
+
+    kb.press_operator("enter")  # third click arms the re-arm pulse
     assert kb.get_operator_state()["enter"] == JUST_PRESSED
     assert kb.get_operator_state()["enter"] == HELD
     kb.release_operator("enter")
     assert kb.get_operator_state()["enter"] == JUST_RELEASED
     assert kb.get_operator_state()["enter"] == NOT_PRESSED
+
+
+def test_operator_enter_clicks_expire_after_two_seconds():
+    kb = Keyboard()
+    kb._operator_clicks["enter"] = [time.monotonic() - 3.0,
+                                    time.monotonic() - 2.5]
+    for _ in range(2):
+        kb.press_operator("enter")
+        kb.release_operator("enter")
+        assert kb.get_operator_state()["enter"] == NOT_PRESSED
+
+    # The buffered clicks are stale, so this is a fresh triple-click.
+    kb.press_operator("enter")
+    assert kb.get_operator_state()["enter"] == JUST_PRESSED
 
 
 def test_keyboard_scan_failure_is_unknown_not_disconnect(monkeypatch):
@@ -486,6 +507,7 @@ def test_arm_status_fields_are_merged_into_telemetry():
     station = object.__new__(BaseStation)
     station.telemetry = {}
     station._telemetry_lock = threading.Lock()
+    station.gamepads = make_gamepads()
 
     station._store_telemetry({
         "arm_operation_mode": 4,
@@ -500,6 +522,22 @@ def test_arm_status_fields_are_merged_into_telemetry():
     assert snap["locked_joints"] == 0b11000
     assert snap["arm_flags"] == 1 << 7
     assert snap["rover_estop"] is False
+
+
+def test_received_estop_forces_drive_speed_to_zero():
+    station = object.__new__(BaseStation)
+    station.telemetry = {}
+    station._telemetry_lock = threading.Lock()
+    station.gamepads = make_gamepads()
+    station.gamepads.set_drive_speed(75)
+    assert station.gamepads.drive_speed == 75
+
+    station._store_telemetry({"rover_estop": True})
+    assert station.gamepads.drive_speed == 0
+
+    station.gamepads.set_drive_speed(50)
+    station._store_telemetry({"rover_estop": False})
+    assert station.gamepads.drive_speed == 50
 
 
 def test_link_suppresses_duplicate_payloads():
@@ -864,7 +902,16 @@ def test_operator_enter_streams_and_releases():
     station.cycle()
     frames = [ENCODER.decode_data(p)[0]
               for p in frames_for(sent, MSG.OPERATOR_ID)]
-    assert frames and frames[-1]["enter"] == JUST_PRESSED
+    assert frames[-1]["enter"] == NOT_PRESSED  # one click is not enough
+
+    keyboard.release_operator("enter")
+    keyboard.press_operator("enter")
+    keyboard.release_operator("enter")
+    keyboard.press_operator("enter")
+    station.cycle()
+    frames = [ENCODER.decode_data(p)[0]
+              for p in frames_for(sent, MSG.OPERATOR_ID)]
+    assert frames[-1]["enter"] == JUST_PRESSED
 
     station.cycle()
     frames = [ENCODER.decode_data(p)[0]

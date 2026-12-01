@@ -168,17 +168,9 @@ class Gamepads:
             return states, dict(self.devices)
 
     def raw_sticks(self) -> dict:
-        """Current stick positions before drive-speed scaling.
-
-        The wire sticks stay neutral at 0% drive speed, so the local readout
-        uses these full-scale values instead.
-        """
+        """Normalized stick values before drive-speed and reverse scaling."""
         with self._lock:
-            return {
-                signal: max(AXIS_MIN, min(AXIS_MAX,
-                                         floor(value * 100 + NEUTRAL)))
-                for signal, value in self._stick_values.items()
-            }
+            return dict(self._stick_values)
 
     def take_estop_reset(self) -> bool:
         """Consume a pending trigger-triple-click E-STOP re-arm request."""
@@ -186,6 +178,17 @@ class Gamepads:
             pending = self._estop_reset_pending
             self._estop_reset_pending = False
         return pending
+
+    def set_drive_speed(self, speed: int):
+        """Set the drive-speed percent, clamped to the protocol range."""
+        speed = max(CONSTANTS.DRIVE_SPEED.MIN,
+                    min(CONSTANTS.DRIVE_SPEED.MAX, int(speed)))
+        with self._lock:
+            if speed == self.drive_speed:
+                return
+            self.drive_speed = speed
+            self._recalc_sticks_locked()
+        log.info("Drive speed %d%%", speed)
 
     def stop(self):
         self._stop.set()

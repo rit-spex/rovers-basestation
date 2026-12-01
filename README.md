@@ -125,12 +125,13 @@ python tools/spacemouse_lcd.py --probe     # library + device check
 python tools/spacemouse_lcd.py --text "hello rover"
 ```
 
-The live screen refreshes once per second. In Arm mode it shows a
+The live screen refreshes three times per second. In Arm mode it shows a
 four-column split: SpaceMouse axes, joint angles with per-joint lock and
 homing icons, mode/limit buttons, and action/state rows. Other modes show
 the link, drive speed, SpaceMouse axes, and Xbox sticks. While the rover is
 E-stopped, or before telemetry arrives and after it goes stale (2.5 s), the
-whole screen shows a centered `RIT SPEX Rovers` splash. `tdx_update` is a
+whole screen shows a centered bold `RIT SPEX ROVERS` splash with
+`Basestation` beneath it. `tdx_update` is a
 burst of blocking HID feature reports, so it runs on its own thread and never
 on the 40 ms control loop. Everything is optional: without the library,
 Pillow, or the device the basestation logs it and keeps running.
@@ -146,10 +147,14 @@ state machine, so the buttons follow the active mode's bindings:
 | `Shift` | Left Shift |
 | `Top` (T) | Up arrow (gripper up in Arm mode) |
 | `Front` (F) | Down arrow (gripper down in Arm mode) |
+| `Esc` (bit 10) | Esc (hold to mute transmission) |
+| `3D Lock` (bit 19) | `L` (lock all joints in Arm mode) |
 
-In Arm mode `1`-`5` toggle joint locks and `Shift`+`1`-`5` home joints; in
-Life Detection mode `1`-`4` fire pumps 1-4. Other buttons remain in the
-`buttons` value sent to the rover but have no local binding.
+In Arm mode `1`-`5` toggle joint locks, `Shift`+`1`-`5` home joints, and
+`3D Lock` locks all joints. In Life Detection mode `1`-`4` fire pumps 1-4.
+`Esc` mutes transmission in every mode, exactly like the keyboard Esc.
+Other buttons remain in the `buttons` value sent to the rover but have no
+local binding.
 
 The main basestation Arm panel shows a numbered joint table with each
 joint's current angle, motor lock (`X`), and a `MOVE` flag that lights
@@ -240,7 +245,7 @@ is reachable it falls back to the headless display automatically.
 | hold START + D-pad left/right | decrease/increase drive speed by 25% |
 | Xbox HOME or N64 START | quit (sends QUIT to the rover) |
 | hold Esc (keyboard or Sim Inputs keycap) | stop transmitting to the rover; release to resume |
-| keyboard Enter | re-arm the rover after a heartbeat E-STOP (works in every mode) |
+| keyboard Enter (triple-click within 2 s) | re-arm the rover after a heartbeat E-STOP (works in every mode) |
 | keyboard Q W S H E R 1-4 Z X C V B | life detection controls (Life Detection mode) |
 | keyboard F / H / V / P / G / I / O | arm flip / home / PnP / planar / guide / position lock / orientation lock (Arm mode) |
 | keyboard Z | zenith straight-up test pose (Arm mode) |
@@ -254,8 +259,9 @@ is reachable it falls back to the headless display automatically.
 | SpaceMouse | 6DOF arm control |
 
 Drive speed starts at **0%**, so the sticks stay neutral until you hold
-START + D-pad right to raise it. The Xbox readout shows the unscaled stick
-positions, so stick motion is visible even at 0%.
+START + D-pad right to raise it. The Xbox readout shows the scaled `Signal`
+row and the raw `Sticks` row, so stick motion is visible even at 0%. While
+the rover reports E-STOP, drive speed is forced back to **0%**.
 
 Keyboard settings follow the selected module mode: Life Detection mode uses
 the life keys, Arm mode uses the arm bindings derived from
@@ -265,8 +271,9 @@ link as per-action press states (0 = idle, 1 = just pressed, 2 = held,
 3 = just released), not as a key bitmask, so the rover only reacts to
 "just pressed". Enter is a global operator key: it is sent on the `operator` message
 regardless of the selected mode and clears a heartbeat E-STOP on the rover.
-Triple-clicking both Xbox triggers within 2 seconds sends the same Enter pulse.
-The rover only accepts it while heartbeats are live, so press Enter again
+Triple-click Enter within 2 seconds to send the pulse; single presses do
+nothing. Triple-clicking both Xbox triggers within 2 seconds sends the same
+pulse. The rover only accepts it while heartbeats are live, so press Enter again
 after the link recovers. A hardware/Teensy E-STOP is not cleared by Enter.
 
 The radio is one shared channel, so idle state is not sent:

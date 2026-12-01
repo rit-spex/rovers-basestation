@@ -15,7 +15,8 @@ from PIL import Image  # noqa: E402
 
 from basestation import spacemouse_lcd  # noqa: E402
 from basestation.spacemouse_lcd import (FRAME_BYTES, LCD_HEIGHT,  # noqa: E402
-                                        LCD_WIDTH, SpacePilotLCD,
+                                        LCD_REFRESH_HZ, LCD_WIDTH,
+                                        LCDStatusLoop, SpacePilotLCD,
                                         encode_frame, render_splash,
                                         render_status)
 
@@ -79,6 +80,21 @@ def test_render_status_handles_a_disconnected_spacemouse():
 
 def test_splash_is_non_blank():
     assert render_splash().getbbox() is not None
+
+
+def test_splash_has_a_subtitle_line_below_the_title():
+    image = render_splash()
+    assert image.tobytes() != render_splash(subtitle="").tobytes()
+    top = image.crop((0, 0, LCD_WIDTH, LCD_HEIGHT // 2))
+    bottom = image.crop((0, LCD_HEIGHT // 2, LCD_WIDTH, LCD_HEIGHT))
+    assert top.getbbox() is not None
+    assert bottom.getbbox() is not None
+
+
+def test_lcd_status_loop_defaults_to_3_hz():
+    assert LCD_REFRESH_HZ == 3.0
+    loop = LCDStatusLoop(lcd=object())
+    assert loop._period == pytest.approx(1.0 / 3.0)
 
 
 def test_render_status_shows_splash_when_estopped():

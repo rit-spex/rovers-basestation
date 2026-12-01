@@ -311,6 +311,10 @@ class BaseStation:
         data["_received_at"] = time.time()
         with self._telemetry_lock:
             self.telemetry.update(data)
+            estop = bool(self.telemetry.get("rover_estop"))
+        if estop:
+            # A latched rover E-STOP must not leave the sticks armed.
+            self.gamepads.set_drive_speed(CONSTANTS.DRIVE_SPEED.MIN)
 
     def telemetry_snapshot(self) -> dict:
         with self._telemetry_lock:
@@ -440,14 +444,12 @@ class BaseStation:
             any(value != NOT_PRESSED for value in operator_state.values()))
 
         # The sticks on the wire are scaled by drive speed, so at 0% they
-        # never leave neutral.  Show the unscaled positions in the GUI.
-        display_states = {name: dict(values)
-                          for name, values in states.items()}
-        display_states[XBOX].update(self.gamepads.raw_sticks())
-
+        # never leave neutral.  Send the raw positions alongside the scaled
+        # signal so the readout can show both.
         snapshot = {
             "devices": devices,
-            "states": display_states,
+            "states": states,
+            "raw_sticks": self.gamepads.raw_sticks(),
             # None tells the GUI to hide the SpaceMouse readout while the
             # device is unplugged; the wire state above is still sent so the
             # release burst can stop the rover.
