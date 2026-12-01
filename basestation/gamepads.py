@@ -88,7 +88,7 @@ DRIVE_SPEED_DEFAULT = 0
 # Press both triggers together this many times inside the window to pulse
 # the operator Enter signal, which clears a latched rover E-STOP.
 ESTOP_RESET_TRIGGER_CLICKS = 3
-ESTOP_RESET_TRIGGER_WINDOW_SEC = 2.0
+ESTOP_RESET_TRIGGER_WINDOW_SEC = 1.5
 
 _ENCODER = MessageEncoder()
 

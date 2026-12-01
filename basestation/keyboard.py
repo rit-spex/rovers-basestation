@@ -30,7 +30,8 @@ In Arm mode the Left/Right and PageUp/PageDown keys jog the arm by
 synthesizing SpaceMouse axes, while Up/Down drive the gripper.
 
 Enter is a global operator key: it is read in every mode and re-arms the
-rover after a latched heartbeat E-STOP; it takes three quick presses.
+rover after a latched heartbeat E-STOP; it takes three completed
+press-and-release clicks.
 Escape is a global hold-to-mute key: while it is down the basestation drops
 all outbound frames (including heartbeats) but keeps receiving telemetry;
 releasing resumes normal sending.
@@ -219,11 +220,11 @@ SPACEPILOT_RELEASE_ORDER = (0, 1, 2, 3, 4, 5, 6, 9, 10, 19, 12)
 
 # Operator keys are global: they stay active in every module mode.  Enter
 # clears a latched rover E-STOP, so it must not depend on the life/arm maps.
-# It only fires after a quick triple-click to avoid accidental re-arms.
+# It only fires after three complete press-and-release clicks.
 OPERATOR_SIGNALS = ("enter",)
 OPERATOR_TRIPLE_CLICK_SIGNALS = ("enter",)
 OPERATOR_CLICK_COUNT = 3
-OPERATOR_CLICK_WINDOW_SEC = 2.0
+OPERATOR_CLICK_WINDOW_SEC = 1.5
 OPERATOR_KEY_MAP = {
     "KEY_ENTER": "enter",
     "KEY_KPENTER": "enter",
@@ -257,6 +258,7 @@ class Keyboard:
         self._operator_down = dict.fromkeys(OPERATOR_SIGNALS, False)
         self._operator_armed = dict.fromkeys(OPERATOR_SIGNALS, False)
         self._operator_clicks = {signal: [] for signal in OPERATOR_SIGNALS}
+        self._operator_release_at = {}
         self._operator_pending = set()
         self._operator_release_pending = set()
         self._jog_axes = {}
@@ -385,11 +387,13 @@ class Keyboard:
 
         These keys are mode-independent.  ``enter`` uses the same 0-3 press
         state as the arm actions, so the rover can act on the press edge and
-        retry while the key is held.  It only enters that state after a quick
-        triple-click (see ``OPERATOR_CLICK_COUNT``).  Releases are not
-        debounced: re-arming is idempotent, unlike the arm toggles.
+        retry while the key is held.  It only enters that state after three
+        complete press-and-release clicks inside ``OPERATOR_CLICK_WINDOW_SEC``.
+        Releases are debounced so keyboard auto-repeat cannot supply extra
+        clicks.
         """
         with self._lock:
+            self._commit_operator_releases()
             snapshot = dict(self._operator_state)
             # A tap shorter than one control cycle must still report a press.
             for signal in self._operator_pending:
@@ -583,13 +587,44 @@ class Keyboard:
                     self._arm_state[action] = JUST_RELEASED
 
     def _press_operator(self, signal):
-        self._operator_release_pending.discard(signal)
+        now = time.monotonic()
+
+        # A press this soon after a release is keyboard auto-repeat: the key
+        # never actually came up, so it must not count as another click.
+        if signal in self._operator_release_at:
+            if now - self._operator_release_at[signal] < self._release_debounce:
+                self._operator_release_at.pop(signal, None)
+                return
+            self._commit_operator_release(signal, now)
+
         if self._operator_down[signal]:
-            return  # ignore key repeat: only rising edges count as clicks
+            return
         self._operator_down[signal] = True
+        if signal not in OPERATOR_TRIPLE_CLICK_SIGNALS:
+            self._operator_armed[signal] = True
+            self._operator_state[signal] = JUST_PRESSED
+            self._operator_pending.add(signal)
+
+    def _release_operator(self, signal):
+        if not self._operator_down[signal]:
+            return
+        # Hold the release until the debounce expires; a press in between is
+        # auto-repeat and cancels it.
+        self._operator_release_at[signal] = time.monotonic()
+
+    def _commit_operator_releases(self):
+        now = time.monotonic()
+        for signal, seen_at in list(self._operator_release_at.items()):
+            if now - seen_at >= self._release_debounce:
+                self._commit_operator_release(signal, now)
+
+    def _commit_operator_release(self, signal, now):
+        self._operator_release_at.pop(signal, None)
+        if not self._operator_down[signal]:
+            return
+        self._operator_down[signal] = False
 
         if signal in OPERATOR_TRIPLE_CLICK_SIGNALS:
-            now = time.monotonic()
             clicks = [seen for seen in self._operator_clicks[signal]
                       if now - seen <= OPERATOR_CLICK_WINDOW_SEC]
             clicks.append(now)
@@ -597,15 +632,12 @@ class Keyboard:
                 self._operator_clicks[signal] = clicks
                 return
             self._operator_clicks[signal] = []
-
-        self._operator_armed[signal] = True
-        self._operator_state[signal] = JUST_PRESSED
-        self._operator_pending.add(signal)
-
-    def _release_operator(self, signal):
-        if not self._operator_down[signal]:
+            # A completed triple-click emits a synthetic press/release pulse.
+            self._operator_state[signal] = JUST_PRESSED
+            self._operator_pending.add(signal)
+            self._operator_release_pending.add(signal)
             return
-        self._operator_down[signal] = False
+
         if not self._operator_armed[signal]:
             return
         self._operator_armed[signal] = False
@@ -644,9 +676,12 @@ class Keyboard:
             for event in events or ():
                 if event.ev_type != "Key":
                     continue
+                # evdev state: 0 = release, 1 = press, 2 = auto-repeat.
+                if event.state == 2:
+                    continue
                 with self._lock:
                     self._handle_key_locked(
-                        event.code, event.state != 0)
+                        event.code, event.state == 1)
 
     def _handle_key_locked(self, code, pressed, source="keyboard"):
         """Apply one key edge to the active mode's map.

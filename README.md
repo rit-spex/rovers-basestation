@@ -239,13 +239,13 @@ is reachable it falls back to the headless display automatically.
 |-------|--------|
 | Xbox left/right stick (Y) | drive |
 | Xbox LT / RT | trigger buttons |
-| triple-click both Xbox triggers within 2 s | re-arm the rover after a heartbeat E-STOP (same as Enter) |
+| triple-click both Xbox triggers within 1.5 s | re-arm the rover after a heartbeat E-STOP (same as Enter) |
 | hold START + Xbox LB / RB | autonomous state -1 / +1 |
 | hold SELECT + D-pad up/down | reverse mode on/off |
 | hold START + D-pad left/right | decrease/increase drive speed by 25% |
 | Xbox HOME or N64 START | quit (sends QUIT to the rover) |
 | hold Esc (keyboard or Sim Inputs keycap) | stop transmitting to the rover; release to resume |
-| keyboard Enter (triple-click within 2 s) | re-arm the rover after a heartbeat E-STOP (works in every mode) |
+| keyboard Enter (triple-click within 1.5 s) | re-arm the rover after a heartbeat E-STOP (works in every mode) |
 | keyboard Q W S H E R 1-4 Z X C V B | life detection controls (Life Detection mode) |
 | keyboard F / H / V / P / G / I / O | arm flip / home / PnP / planar / guide / position lock / orientation lock (Arm mode) |
 | keyboard Z | zenith straight-up test pose (Arm mode) |
@@ -271,8 +271,9 @@ link as per-action press states (0 = idle, 1 = just pressed, 2 = held,
 3 = just released), not as a key bitmask, so the rover only reacts to
 "just pressed". Enter is a global operator key: it is sent on the `operator` message
 regardless of the selected mode and clears a heartbeat E-STOP on the rover.
-Triple-click Enter within 2 seconds to send the pulse; single presses do
-nothing. Triple-clicking both Xbox triggers within 2 seconds sends the same
+Triple-click Enter within 1.5 seconds to send the pulse; each click must be
+pressed and released, so holding the key does not count. Single presses do
+nothing. Triple-clicking both Xbox triggers within 1.5 seconds sends the same
 pulse. The rover only accepts it while heartbeats are live, so press Enter again
 after the link recovers. A hardware/Teensy E-STOP is not cleared by Enter.
 

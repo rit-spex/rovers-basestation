@@ -386,6 +386,7 @@ def test_keyboard_release_debounce_cancels_bounce():
 
 def test_operator_enter_requires_triple_click():
     kb = Keyboard()
+    kb._release_debounce = 0.0  # commit releases immediately in tests
     kb.set_mode("nothing")      # Enter must work without a module selected
 
     for _ in range(2):
@@ -393,16 +394,30 @@ def test_operator_enter_requires_triple_click():
         kb.release_operator("enter")
         assert kb.get_operator_state()["enter"] == NOT_PRESSED
 
-    kb.press_operator("enter")  # third click arms the re-arm pulse
-    assert kb.get_operator_state()["enter"] == JUST_PRESSED
-    assert kb.get_operator_state()["enter"] == HELD
+    kb.press_operator("enter")  # third completed click arms the re-arm pulse
     kb.release_operator("enter")
+    assert kb.get_operator_state()["enter"] == JUST_PRESSED
     assert kb.get_operator_state()["enter"] == JUST_RELEASED
     assert kb.get_operator_state()["enter"] == NOT_PRESSED
 
 
-def test_operator_enter_clicks_expire_after_two_seconds():
+def test_holding_enter_does_not_count_as_repeated_clicks():
     kb = Keyboard()
+    kb.press_operator("enter")
+    for _ in range(10):
+        # Tk/keyboard auto-repeat: release + press while still held.
+        kb.release_operator("enter")
+        kb.press_operator("enter")
+    kb.release_operator("enter")
+
+    # Let the final release pass the debounce so it counts as one click.
+    kb._operator_release_at["enter"] -= kb._release_debounce + 0.01
+    assert kb.get_operator_state()["enter"] == NOT_PRESSED
+
+
+def test_operator_enter_clicks_expire_after_window():
+    kb = Keyboard()
+    kb._release_debounce = 0.0
     kb._operator_clicks["enter"] = [time.monotonic() - 3.0,
                                     time.monotonic() - 2.5]
     for _ in range(2):
@@ -410,8 +425,9 @@ def test_operator_enter_clicks_expire_after_two_seconds():
         kb.release_operator("enter")
         assert kb.get_operator_state()["enter"] == NOT_PRESSED
 
-    # The buffered clicks are stale, so this is a fresh triple-click.
+    # The buffered clicks are stale, so this completes a fresh triple-click.
     kb.press_operator("enter")
+    kb.release_operator("enter")
     assert kb.get_operator_state()["enter"] == JUST_PRESSED
 
 
@@ -890,24 +906,25 @@ def test_arm_edge_once_held_streams_release_bursts():
     link.close()
 
 
-def test_operator_enter_streams_and_releases():
-    """Enter is global and keeps streaming while held, so a lost packet can
-    be retried; the release burst returns it to idle."""
+def test_operator_enter_pulse_reaches_the_wire():
+    """Three completed Enter clicks emit one re-arm pulse and a release."""
     keyboard = Keyboard()
+    keyboard._release_debounce = 0.0
     keyboard.set_mode("nothing")  # no module selected: Enter still works
     link, sent = capture_link()
     station = make_station(make_gamepads(), link, keyboard=keyboard)
 
     keyboard.press_operator("enter")
+    keyboard.release_operator("enter")
     station.cycle()
     frames = [ENCODER.decode_data(p)[0]
               for p in frames_for(sent, MSG.OPERATOR_ID)]
     assert frames[-1]["enter"] == NOT_PRESSED  # one click is not enough
 
-    keyboard.release_operator("enter")
     keyboard.press_operator("enter")
     keyboard.release_operator("enter")
     keyboard.press_operator("enter")
+    keyboard.release_operator("enter")
     station.cycle()
     frames = [ENCODER.decode_data(p)[0]
               for p in frames_for(sent, MSG.OPERATOR_ID)]
@@ -916,9 +933,8 @@ def test_operator_enter_streams_and_releases():
     station.cycle()
     frames = [ENCODER.decode_data(p)[0]
               for p in frames_for(sent, MSG.OPERATOR_ID)]
-    assert frames[-1]["enter"] == HELD
+    assert frames[-1]["enter"] == JUST_RELEASED
 
-    keyboard.release_operator("enter")
     for _ in range(RELEASE_BURST_FRAMES + 2):
         station.cycle()
     frames = [ENCODER.decode_data(p)[0]
