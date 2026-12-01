@@ -85,7 +85,7 @@ Gazebo includes a **Simulation Control** panel directly in the Gazebo window
 The simulation banner has the module mode selector: **None**, **Arm**,
 **Life Detection**, and **Autonomous**. The selected mode controls which
 module panel is shown. Keyboard bindings follow the mode: Life Detection
-shows the life keys, and Arm shows the `invKin202627` arm bindings in both
+shows the life keys, and Arm shows the arm bindings in both
 the Input Devices panel and the simulated keyboard tab.
 
 The robot hardware configuration itself is a Gazebo setting, not a
@@ -151,13 +151,50 @@ In Arm mode `1`-`5` toggle joint locks and `Shift`+`1`-`5` home joints; in
 Life Detection mode `1`-`4` fire pumps 1-4. Other buttons remain in the
 `buttons` value sent to the rover but have no local binding.
 
-The main basestation Arm panel shows a joint table with each joint's
-current angle, motor lock (`X`), and active homing (`X`), an end-effector
-pose table (Cartesian XYZ and roll/pitch/yaw), and colored mode/status
-chips for Pick and Place, Flipped, Planar, Homing, Flipping, Joint Drive,
-position/orientation locks, gripper drive, and the solenoid. The rover
-publishes the measured pose in the `arm_pose` telemetry packet; until the
-first one arrives the pose table shows placeholders.
+The main basestation Arm panel shows a numbered joint table with each
+joint's current angle, motor lock (`X`), and a `MOVE` flag that lights
+when the angle changed in the last 0.25 seconds, an end-effector pose
+table (Cartesian XYZ and roll/pitch/yaw), and colored key/status chips for
+limit types, target locks, and actions. Mode toggles (Planar and the target
+locks) latch on the key edge and stay green after release; rover telemetry
+still resyncs them. The rover publishes the measured pose in the `arm_pose`
+telemetry packet; until the first one arrives the pose table shows
+placeholders.
+
+Example readout with the rover connected (angles in degrees, pose position
+in inches, rotation in degrees):
+
+```
+  # JOINT   ANGLE LOCK MOVE
+  1 Base     12.3  [x]  [ ]
+  2 Shldr   -45.0  [ ]  [x]
+  3 Elbow    67.9  [ ]  [ ]
+  4 WstBnd   12.0  [ ]  [ ]
+  5 WstTst   -8.0  [x]  [ ]
+  6 Gripper  25.0  [ ]  [ ]
+
+ERROR: -----
+
+Limits & Locks
+[F] Flipped   | [P] Planar
+[I] Pos Lock  | [O] Ori Lock
+
+Actions
+[F] Flipping  | [H] Home All
+[G] Guide     | [R] Rest
+[Z] Zenith    | [S] Solenoid
+
+Lock: 1-5   Lock All: L
+Home: Shift+1-5
+
+ARM TELEMETRY: LIVE
+Last: 17:45:36   |  00s ago
+
+END EFFECTOR POSE
+|A|    X |     Y |     Z |
+|T| 22.5 | -11.0 |  18.3 |
+|R|  1.1 |  -1.9 |  89.5 |
+```
 
 Headless (service / no display):
 
@@ -201,31 +238,70 @@ is reachable it falls back to the headless display automatically.
 | hold SELECT + D-pad up/down | reverse mode on/off |
 | hold START + D-pad left/right | decrease/increase drive speed by 25% |
 | Xbox HOME or N64 START | quit (sends QUIT to the rover) |
+| hold Esc (keyboard or Sim Inputs keycap) | stop transmitting to the rover; release to resume |
+| keyboard Enter | re-arm the rover after a heartbeat E-STOP (works in every mode) |
 | keyboard Q W S H E R 1-4 Z X C V B | life detection controls (Life Detection mode) |
-| keyboard F / H / I / J / V / X / G / L / O | arm flip / home / position drive / joint drive / PnP / planar / guide / position lock / orientation lock (Arm mode) |
+| keyboard F / H / V / P / G / I / O | arm flip / home / PnP / planar / guide / position lock / orientation lock (Arm mode) |
+| keyboard Z | zenith straight-up test pose (Arm mode) |
+| keyboard L | lock all joints; locks only, never unlocks (Arm mode) |
+| keyboard R | Rest mode placeholder, rules TBD (Arm mode) |
 | keyboard 1-5 | toggle joint lock 1-5 (Arm mode) |
 | keyboard Shift+1-5 | home joint 1-5 (Arm mode) |
+| keyboard Left / Right | jog the arm base (Arm mode) |
+| keyboard PageUp / PageDown | jog the arm elbow (Arm mode) |
+| keyboard Up / Down | drive the gripper (Arm mode) |
 | SpaceMouse | 6DOF arm control |
 
+Drive speed starts at **0%**, so the sticks stay neutral until you hold
+START + D-pad right to raise it.
+
 Keyboard settings follow the selected module mode: Life Detection mode uses
-the life keys, Arm mode uses the `invKin202627` arm bindings (camera and
-test-overlay keys stay local and are not sent). The basestation owns the
-key-to-action map: arm actions are sent over the link as per-action press
-states (0 = idle, 1 = just pressed, 2 = held, 3 = just released), not as a
-key bitmask, so the rover only reacts to "just pressed". SpaceMouse axes are
-sent every control cycle alongside the states.
+the life keys, Arm mode uses the arm bindings derived from
+`invKin202627` (camera and test-overlay keys stay local and are not sent).
+The basestation owns the key-to-action map: arm actions are sent over the
+link as per-action press states (0 = idle, 1 = just pressed, 2 = held,
+3 = just released), not as a key bitmask, so the rover only reacts to
+"just pressed". Enter is a global operator key: it is sent on the `operator` message
+regardless of the selected mode and clears a heartbeat E-STOP on the rover.
+The rover only accepts it while heartbeats are live, so press Enter again
+after the link recovers. A hardware/Teensy E-STOP is not cleared by Enter.
+
+The radio is one shared channel, so idle state is not sent:
+a stream (Xbox drive, SpaceMouse, keyboard, arm states) is sent every cycle
+while it is active, and when it returns to idle the idle value is repeated for
+a short burst (5 frames) so a dropped frame cannot leave the rover holding the
+last drive command or held jog. Edges and auto-state changes go out once as
+they happen. `L` is basestation-only: it is never encoded into `arm_state`, and
+is expanded into the individual joint-lock actions before transmission.
+
+Holding Esc mutes everything the basestation transmits, including heartbeats.
+Frames produced while it is held are dropped, not queued, so releasing Esc
+resumes normal sending with the current input state; nothing is replayed.
+Telemetry is still received and shown while muted. Holding Esc past the
+rover's heartbeat timeout latches its normal heartbeat E-STOP on purpose;
+after releasing, press Enter to re-arm. Esc never quits or closes the
+basestation.
+
+If an input device disconnects, the basestation no longer quits. It stops
+transmitting for 5 seconds (including heartbeats) while still receiving
+telemetry, then resumes normal sending. This is long enough for the rover's
+1 s heartbeat timeout to latch its E-STOP, so press Enter to re-arm after the
+window. A second disconnect restarts the 5 second window; reconnecting early
+does not shorten it.
 
 The Gazebo rover stack takes a `robot_config` launch argument (`drivebase`,
 `arm_drivebase`, or `life_drivebase`) and reports it over telemetry.
 
 The Arm Module panel has an **ERROR** row that shows the last arm command
-rejection, such as `Octant 5 requires Planar - press X` or `Planar needs the
+rejection, such as `Octant 5 requires Planar - press P` or `Planar needs the
 base within +/-5 deg`. The rover sends the error code and argument in the
 `arm_status` telemetry message; the basestation renders the text. The banner
 clears on the next successful arm command, and re-appears on every repeated
 press of a failing key.
 
-Unplugging any input device also quits, which stops the rover this is intended and for safety.
+Unplugging an input device pauses transmission for 5 seconds instead of
+quitting; the app keeps running and receiving telemetry. Xbox HOME, N64
+START, closing the window, and Ctrl+C still quit and send QUIT.
 
 ## Module map
 

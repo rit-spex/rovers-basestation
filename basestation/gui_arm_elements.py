@@ -21,7 +21,7 @@ from basestation.protocol import error_text
 
 log = logging.getLogger(__name__)
 
-# Arm telemetry bits (keep in sync with inverse_kinematics_node.py).
+# Arm telemetry bits (keep in sync with arm_route_planner_node.py).
 ARM_FLAG_NAMES = (
     (0, "Home"),
     (1, "Flip"),
@@ -30,33 +30,36 @@ ARM_FLAG_NAMES = (
     (4, "Joint"),
     (5, "PosLock"),
     (6, "OriLock"),
-    (7, "Grip"),
+    (7, "Zenith"),
 )
 ARM_MODE_SHORT = {
     0: "PNP",
     1: "PNPF",
     2: "PLAN",
     3: "HOME",
+    4: "ZEN",
 }
 ARM_MODE_TAGS = {
     0: "mode_pnp",
     1: "mode_pnpf",
     2: "mode_planar",
     3: "mode_home",
+    4: "mode_zenith",
 }
 ARM_OPTION_KEYS = {
-    "MODE": "V/X/H",
-    "POSITION": "I",
+    "MODE": "V/P/H",
     "PNP": "V",
     "HOME": "H",
     "FLIP": "F",
     "FLIPPED": "F",
-    "PLANAR": "X",
-    "JOINT": "J",
-    "POSLOCK": "L",
+    "PLANAR": "P",
+    "ZENITH": "Z",
+    "POSLOCK": "I",
     "ORILOCK": "O",
+    "GUIDE": "G",
+    "REST": "R",
     "GRIP": "-",
-    "SOL": "-",
+    "SOL": "S",
     "HOMING": "S+1-5",
     "ERROR": "",
 }
@@ -70,27 +73,26 @@ ARM_JOINTS = (
     ("Gripper", "gripper_position"),
 )
 
-# Human labels for the arm key legend in the devices panel.
-ARM_ACTION_LABELS = {
-    "flip": "Flip",
-    "home": "Home",
-    "position_drive": "Position",
-    "joint_drive": "Angles",
-    "pnp_normal": "PNP",
-    "toggle_planar": "Planar",
-    "guide_orientation": "Guide",
-    "toggle_position_lock": "Pos Lock",
-    "toggle_orientation_lock": "Ori Lock",
-    "solenoid_strike": "Solenoid",
-}
-for _index, _joint in enumerate(
-        ("Base", "Shoulder", "Elbow", "Wrist Bend", "Wrist Twist")):
-    ARM_ACTION_LABELS[f"toggle_joint_lock:{_index}"] = f"Lock {_joint}"
-    ARM_ACTION_LABELS[f"home_joint:{_index}"] = f"Home {_joint}"
+# Options that toggle a rover mode.  They latch locally on the key edge so
+# the chip stays green after release; telemetry changes still resync it.
+ARM_TOGGLES = (
+    ("PLANAR", "toggle_planar"),
+    ("POSLOCK", "toggle_position_lock"),
+    ("ORILOCK", "toggle_orientation_lock"),
+)
 
 # The rover clears the code after the next successful command, so this is
 # only a backstop for a dropped clear packet. One window for every code.
 ARM_ERROR_HOLD_SECONDS = 5.0
+
+# A joint counts as moving when its angle changed at least once in this
+# window.  It is intentionally short so the readout drops back promptly.
+ARM_MOVING_WINDOW_SECONDS = 0.25
+
+# Characters before the "|" divider in the two-column option rows.  The
+# lock rows set the visual width; every group uses the same value so the
+# dividers line up.
+OPTION_COLUMN_WIDTH = 14
 
 # Arm encoder telemetry travels as centi-degrees in an INT_16.
 ARM_ANGLE_KEYS = {
@@ -103,12 +105,15 @@ ARM_ANGLE_KEYS = {
 }
 
 
-def text_table(headers, rows, indent="  ", min_width=4) -> list[str]:
+def text_table(headers, rows, indent="  ", min_width=4,
+               compact_first=False) -> list[str]:
     """Bordered text table in the SpaceMouse readout style.
 
     ``headers`` is the header row and ``rows`` are (label, *values).
     Labels are left-aligned; headers and values are right-aligned in
-    columns at least ``min_width`` characters wide.
+    columns at least ``min_width`` characters wide.  ``compact_first``
+    removes the padding around the first column so short row labels such
+    as the pose table's A/T/R sit tight against the border.
     """
     label_width = max(
         min_width, len(str(headers[0])),
@@ -120,9 +125,11 @@ def text_table(headers, rows, indent="  ", min_width=4) -> list[str]:
     )
 
     def line(cells) -> str:
+        values = [f"{str(cell):>{data_width}}" for cell in cells[1:]]
+        if compact_first:
+            return f"{indent}|{cells[0]}|" + " | ".join(values) + " |"
         body = " | ".join(
-            [f"{str(cells[0]):<{label_width}}"]
-            + [f"{str(cell):>{data_width}}" for cell in cells[1:]])
+            [f"{str(cells[0]):<{label_width}}"] + values)
         return f"{indent}| {body} |"
 
     rendered = [line(headers)]
@@ -141,7 +148,7 @@ def _pose_table(x, y, z, roll, pitch, yaw):
         ("T", f"{float(x):.1f}", f"{float(y):.1f}", f"{float(z):.1f}"),
         ("R", f"{float(roll):.1f}", f"{float(pitch):.1f}",
          f"{float(yaw):.1f}"),
-    ], indent="", min_width=1)
+    ], indent="", min_width=1, compact_first=True)
 
 
 def arm_pose_lines(telemetry: dict) -> list[str]:
@@ -157,7 +164,7 @@ def arm_pose_lines(telemetry: dict) -> list[str]:
         return text_table(("A", "X", "Y", "Z"), [
             ("T", "---", "---", "---"),
             ("R", "---", "---", "---"),
-        ], indent="", min_width=1)
+        ], indent="", min_width=1, compact_first=True)
     return _pose_table(*values)
 
 
@@ -172,22 +179,24 @@ def teleop_active(snap) -> bool:
         return False
 
 
+def keyboard_key_lines(keys) -> list[str]:
+    """Device-panel readout showing only the keys currently in use."""
+    active = [str(key).upper() for key in keys if key and key != "?"]
+    body = " ".join(f"[{key}]" for key in active) if active else "(none)"
+    return ["Keyboard:", f"    {body}"]
+
+
 def arm_keyboard_lines(arm_keys: dict) -> list[str]:
-    """Device-panel legend for the Arm keyboard bindings."""
-    lines = ["Keyboard (Arm):"]
-    for action, pressed in arm_keys.items():
-        key = Keyboard.key_for_arm(action).upper()
-        check = "x" if pressed else " "
-        label = ARM_ACTION_LABELS.get(action, action)
-        lines.append(f"    [{key}] [{check}] {label}")
-    return lines
+    """Device-panel readout for Arm keys that are currently held."""
+    return keyboard_key_lines(
+        Keyboard.key_for_arm(action)
+        for action, pressed in arm_keys.items() if pressed)
 
 
 def configure_tags(widget):
     """Configure the Text tags used by the Arm module panel."""
     widget.tag_configure("header", foreground="#1c71d8")
     widget.tag_configure("label", foreground="#444444")
-    widget.tag_configure("key", foreground="#555555", background="#eeeeee")
     widget.tag_configure("mode", foreground="#6a1b9a", background="#f3e8ff")
     widget.tag_configure(
         "mode_pnp", foreground="#1c71d8", background="#e8f2ff")
@@ -197,12 +206,13 @@ def configure_tags(widget):
         "mode_planar", foreground="#0b6b3a", background="#e6ffe9")
     widget.tag_configure(
         "mode_home", foreground="#a16207", background="#fff4d6")
-    widget.tag_configure("on", foreground="#0b6b3a", background="#e6ffe9")
+    widget.tag_configure(
+        "mode_zenith", foreground="#0f766e", background="#ccfbf1")
+    widget.tag_configure(
+        "option_on", foreground="#000000", background="#b7f7c1")
+    widget.tag_configure(
+        "option_off", foreground="#000000", background="#ffc7c7")
     widget.tag_configure("off", foreground="#888888")
-    widget.tag_configure(
-        "option_on", foreground="#0b6b3a", background="#e6ffe9")
-    widget.tag_configure(
-        "option_off", foreground="#b91c1c", background="#fde8e8")
     widget.tag_configure("lock", foreground="#c2410c")
     widget.tag_configure("home", foreground="#a16207")
     widget.tag_configure("error", foreground="#ffffff", background="#b91c1c")
@@ -213,7 +223,7 @@ def configure_tags(widget):
     widget.tag_configure(
         "row_locked", foreground="#b91c1c", background="#fde8e8")
     widget.tag_configure(
-        "row_homing", foreground="#a16207", background="#fff4d6")
+        "row_moving", foreground="#a16207", background="#fff4d6")
     widget.tag_configure("group", foreground="#1c71d8", underline=True)
     widget.tag_configure(
         "telemetry_live", foreground="#ffffff", background="#1a7f37",
@@ -236,6 +246,26 @@ class ArmPanel:
         self._error_text = ""
         self._error_at = 0.0
         self._last_state = None
+        # Per-joint angle cache for the "moving" readout.
+        self._last_angles = {}
+        self._moved_at = {}
+        # Local latch for mode toggles (Planar / locks).  They must stay
+        # green after the key is released, not just while it is held.
+        self._toggle_state = {}
+        self._toggle_seen = {}
+        self._arm_keys_prev = {}
+
+    def reset(self):
+        """Forget cached telemetry so the next packet redraws from scratch."""
+        self._last_state = None
+        self._error_seq = 0
+        self._error_text = ""
+        self._error_at = 0.0
+        self._last_angles.clear()
+        self._moved_at.clear()
+        self._toggle_state.clear()
+        self._toggle_seen.clear()
+        self._arm_keys_prev.clear()
 
     def draw(self, telemetry, snap=None):
         """Colored arm state + joint table in the Arm module panel."""
@@ -243,13 +273,14 @@ class ArmPanel:
         mode = int(telemetry.get("arm_operation_mode", 0))
         flags = int(telemetry.get("arm_flags", 0))
         locked = int(telemetry.get("locked_joints", 0))
-        homing = int(telemetry.get("homing_joints", 0))
         angles = tuple(telemetry.get(key) for _, key in ARM_JOINTS)
+        moving = self._moving_joints(telemetry, time.monotonic())
         motor_keys = [key for _, key in ARM_JOINTS[:5]]
         angles_live = all(telemetry.get(key) is not None
                           for key in motor_keys)
         arm_keys = snap.get("arm_keyboard") or {}
         guide_active = bool(arm_keys.get("guide_orientation"))
+        rest_active = bool(arm_keys.get("rest"))
         solenoid_active = bool(arm_keys.get("solenoid_strike"))
         teleop = teleop_active(snap)
 
@@ -258,13 +289,26 @@ class ArmPanel:
         def flag_on(name):
             return bool(flags & (1 << flag_bit[name]))
 
+        def changing(action):
+            return bool(arm_keys.get(action))
+
+        toggles = {
+            flag: self._toggle_on(flag, action, flag_on(flag), arm_keys)
+            for flag, action in ARM_TOGGLES
+        }
+        self._arm_keys_prev = dict(arm_keys)
+
         error_code = int(telemetry.get("arm_error_code", 0) or 0)
         error_arg = int(telemetry.get("arm_error_arg", 0) or 0)
         error_seq = int(telemetry.get("arm_error_seq", 0) or 0)
         if error_seq != self._error_seq:
             self._error_seq = error_seq
-            # error_text() already returns "" for code 0.
-            self._error_text = error_text(error_code, error_arg)
+            # Prefer the original rejection reason; retain numeric mapping
+            # for older rovers that do not send arm_error_message.
+            error_message = str(
+                telemetry.get("arm_error_message") or "").strip()
+            self._error_text = (
+                error_message or error_text(error_code, error_arg))
             self._error_at = time.time()
             log.debug("Arm error banner: code=%s arg=%s seq=%s text=%r",
                       error_code, error_arg, error_seq, self._error_text)
@@ -277,8 +321,11 @@ class ArmPanel:
         age_bucket = (int(max(0.0, time.time() - received))
                       if isinstance(received, (int, float)) else None)
         pose = tuple(telemetry.get(key) for key in _POSE_SIGNALS)
-        state_key = (mode, flags, locked, homing, angles, pose, age_bucket,
-                     teleop, guide_active, solenoid_active,
+        key_state = tuple(
+            sorted((key, bool(value)) for key, value in arm_keys.items()))
+        toggle_state = tuple(toggles[flag] for flag, _ in ARM_TOGGLES)
+        state_key = (mode, flags, locked, angles, moving, pose,
+                     age_bucket, teleop, key_state, toggle_state,
                      self._error_seq,
                      int(error_age) if error_age is not None else None)
         if self._last_state == state_key:
@@ -294,63 +341,117 @@ class ArmPanel:
             # No motor angles: show the angle + RPY readouts and the error,
             # with every setting/option hidden.
             self._insert_joint_table(
-                widget, telemetry, locked, homing, show_state=False)
-            self._insert_pose(widget, telemetry)
-            self._insert_status(
-                widget, teleop, guide_active, solenoid_active, flag_on)
-            self._insert_error(widget, show_error, error_age, compact=True)
+                widget, telemetry, locked, moving, show_state=False)
+            self._insert_error(widget, show_error, error_age)
             self._insert_footer(widget, telemetry, angles_live)
+            self._insert_pose(widget, telemetry)
             self._restore_view(widget, top, stick)
             return
 
-        self._insert_joint_table(widget, telemetry, locked, homing)
-        self._insert_pose(widget, telemetry)
-        self._insert_status(
-            widget, teleop, guide_active, solenoid_active, flag_on)
-        widget.insert(
-            "end", f"{'KEY':<5} {'OPTION':<10} {'VALUE'}\n",
-            ("table_header",))
-        widget.insert(
-            "end", f"{'-' * 5} {'-' * 10} {'-' * 5}\n", ("off",))
-
+        self._insert_joint_table(widget, telemetry, locked, moving)
         self._insert_error(widget, show_error, error_age)
         widget.insert("end", "\n")
 
+        # Target locks sit next to the limit types they constrain.  Joint
+        # drive is no longer exposed: the arm stays on position controls.
         groups = (
-            ("Drive Modes", (
-                (ARM_OPTION_KEYS["POSITION"], "Position",
-                 not flag_on("JOINT")),
-                (ARM_OPTION_KEYS["JOINT"], "Angles", flag_on("JOINT")),
-            )),
-            ("Limit Types", (
-                (ARM_OPTION_KEYS["PLANAR"], "Planar", flag_on("PLANAR")),
+            ("Limits & Locks", (
                 (ARM_OPTION_KEYS["FLIPPED"], "Flipped", flag_on("FLIPPED")),
-            )),
-            ("Target Locks", (
-                (ARM_OPTION_KEYS["POSLOCK"], "Pos Lock", flag_on("POSLOCK")),
-                (ARM_OPTION_KEYS["ORILOCK"], "Ori Lock", flag_on("ORILOCK")),
+                (ARM_OPTION_KEYS["PLANAR"], "Planar", toggles["PLANAR"]),
+                (ARM_OPTION_KEYS["POSLOCK"], "Pos Lock",
+                 toggles["POSLOCK"]),
+                (ARM_OPTION_KEYS["ORILOCK"], "Ori Lock",
+                 toggles["ORILOCK"]),
             )),
             ("Actions", (
-                (ARM_OPTION_KEYS["FLIP"], "Flipping", flag_on("FLIP")),
-                (ARM_OPTION_KEYS["HOME"], "Homing All", flag_on("HOME")),
+                (ARM_OPTION_KEYS["FLIP"], "Flipping",
+                 flag_on("FLIP") or changing("flip")),
+                (ARM_OPTION_KEYS["HOME"], "Home All",
+                 flag_on("HOME") or changing("home")),
+                (ARM_OPTION_KEYS["GUIDE"], "Guide", guide_active),
+                (ARM_OPTION_KEYS["REST"], "Rest", rest_active),
+                (ARM_OPTION_KEYS["ZENITH"], "Zenith",
+                 flag_on("ZENITH") or changing("zenith")),
                 (ARM_OPTION_KEYS["SOL"], "Solenoid", solenoid_active),
             )),
         )
         for title, rows in groups:
-            widget.insert("end", f"{title}\n", ("group",))
-            for key, option, on in rows:
-                widget.insert("end", f"{key:<5} ", ("key",))
-                widget.insert("end", f"{option:<10} ", ("label",))
-                widget.insert(
-                    "end", "[ON ]" if on else "[OFF]",
-                    ("option_on" if on else "option_off",))
-                widget.insert("end", "\n", ("off",))
-            widget.insert("end", "\n")
+            self._insert_options(widget, title, rows)
 
-        widget.insert(
-            "end", "\nLock: 1-5   Home: Shift+1-5\n", ("off",))
+        widget.insert("end", "Lock: 1-5   Lock All: L\n", ("off",))
+        widget.insert("end", "Home: Shift+1-5\n", ("off",))
         self._insert_footer(widget, telemetry, angles_live)
+        self._insert_pose(widget, telemetry)
         self._restore_view(widget, top, stick)
+
+    @staticmethod
+    def _insert_options(widget, title, rows):
+        """Two colored key/label chips per line, e.g. ``[P] Planar``.
+
+        The whole chip is black text on a green background when the option
+        is on (or in progress) and on a red background when it is off.  The
+        divider column is shared by every group so the pipes line up.
+        """
+        widget.insert("end", f"{title}\n", ("group",))
+        for start in range(0, len(rows), 2):
+            pair = rows[start:start + 2]
+            for column, (key, label, on) in enumerate(pair):
+                chip = f"[{key}] {label}"
+                # Pad inside the tag so the color fills the whole column.
+                cell = chip.ljust(OPTION_COLUMN_WIDTH)
+                widget.insert(
+                    "end", cell,
+                    ("option_on" if on else "option_off",))
+                if column == 0 and len(pair) == 2:
+                    widget.insert("end", "| ", ("off",))
+            widget.insert("end", "\n", ("off",))
+        widget.insert("end", "\n", ("off",))
+
+    def _toggle_on(self, flag, action, on_now, arm_keys):
+        """Latch a mode toggle on its key edge and resync from telemetry.
+
+        ``on_now`` is the rover flag.  A fresh flag change wins; otherwise
+        a newly pressed key flips the local state, which keeps the chip
+        green after release until the rover reports the new flag.
+        """
+        state = self._toggle_state.get(action)
+        seen = self._toggle_seen.get(action)
+        if state is None or seen is None:
+            state = on_now
+        elif on_now != seen:
+            state = on_now
+        if arm_keys.get(action) and not self._arm_keys_prev.get(action):
+            state = not state
+        self._toggle_state[action] = state
+        self._toggle_seen[action] = on_now
+        return state
+
+    def _moving_joints(self, telemetry, now):
+        """Return per-joint flags for movement in the last 0.25 seconds."""
+        moving = []
+        for _, key in ARM_JOINTS:
+            value = telemetry.get(key)
+            if value is None:
+                self._last_angles.pop(key, None)
+                self._moved_at.pop(key, None)
+                moving.append(False)
+                continue
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                self._last_angles.pop(key, None)
+                self._moved_at.pop(key, None)
+                moving.append(False)
+                continue
+            previous = self._last_angles.get(key)
+            if previous is not None and value != previous:
+                self._moved_at[key] = now
+            self._last_angles[key] = value
+            changed_at = self._moved_at.get(key)
+            moving.append(
+                changed_at is not None
+                and now - changed_at <= ARM_MOVING_WINDOW_SECONDS)
+        return tuple(moving)
 
     @staticmethod
     def _restore_view(widget, top, stick):
@@ -376,70 +477,36 @@ class ArmPanel:
 
     @staticmethod
     def _insert_pose(widget, telemetry):
-        """Insert the end-effector XYZ + RPY table below the joint angles."""
+        """Insert the end-effector XYZ + RPY table at the very bottom."""
         widget.insert("end", "\nEND EFFECTOR POSE\n", ("table_header",))
         for line in arm_pose_lines(telemetry):
             widget.insert("end", line + "\n", ("off",))
 
-    @staticmethod
-    def _insert_status(widget, teleop, guide_active, solenoid_active,
-                       flag_on):
-        """One line summarizing the active inputs, modes, and actions."""
-        active = []
-        if teleop:
-            active.append("TELEOP")
-        if guide_active:
-            active.append("GUIDE")
-        if solenoid_active:
-            active.append("SOLENOID")
-        if flag_on("POSLOCK"):
-            active.append("POS LOCK")
-        if flag_on("ORILOCK"):
-            active.append("ORI LOCK")
-        if flag_on("HOME"):
-            active.append("HOMING")
-        if flag_on("FLIP"):
-            active.append("FLIPPING")
-        if flag_on("PLANAR"):
-            active.append("PLANAR")
-        if flag_on("GRIP"):
-            active.append("GRIPPER")
-        text = " | ".join(active) if active else "idle"
-        widget.insert("end", "\nSTATUS ", ("table_header",))
-        widget.insert("end", text, ("on" if active else "off",))
-        widget.insert("end", "\n", ("off",))
-
-    def _insert_error(self, widget, show_error, error_age,
-                      compact=False):
-        """Insert the last command rejection row."""
-        if compact:
-            widget.insert("end", "\nERROR ", ("table_header",))
-        else:
-            widget.insert(
-                "end", f"{ARM_OPTION_KEYS['ERROR']:<5} ", ("key",))
-            widget.insert("end", f"{'ERROR':<10} ", ("label",))
+    def _insert_error(self, widget, show_error, error_age):
+        """Insert the last command rejection as a one-line ERROR row."""
+        widget.insert("end", "\nERROR: ", ("table_header",))
         if show_error:
             widget.insert(
                 "end", f"{self._error_text}  ({error_age:.0f}s)",
                 ("error",))
         else:
-            widget.insert("end", "--", ("off",))
+            widget.insert("end", "-----", ("off",))
         widget.insert("end", "\n", ("off",))
 
     @staticmethod
-    def _insert_joint_table(widget, telemetry, locked, homing,
+    def _insert_joint_table(widget, telemetry, locked, moving,
                             show_state=True):
-        """Insert the joint angle table, optionally with lock/home state."""
+        """Insert the joint angle table, optionally with lock/moving state."""
         if show_state:
             widget.insert(
                 "end",
-                f"{'JOINT':<7} {'ANGLE':>6} {'LOCK':<4} {'HOME':<4}\n",
+                f"{'#':>2} {'JOINT':<7}{'ANGLE':>6} {'LOCK':>4} "
+                f"{'MOVE':>4}\n",
                 ("table_header",))
-            widget.insert("end", "-" * 24 + "\n", ("off",))
         else:
             widget.insert(
-                "end", f"{'JOINT':<7} {'ANGLE':>6}\n", ("table_header",))
-            widget.insert("end", "-" * 14 + "\n", ("off",))
+                "end", f"{'#':>2} {'JOINT':<7}{'ANGLE':>6}\n",
+                ("table_header",))
         for index, (name, key) in enumerate(ARM_JOINTS):
             value = telemetry.get(key)
             try:
@@ -447,22 +514,24 @@ class ArmPanel:
             except (TypeError, ValueError):
                 angle = f"{'--':>6}"
             if not show_state:
-                widget.insert("end", f"{name:<7} {angle}", ("off",))
+                widget.insert(
+                    "end", f"{index + 1:>2} {name:<7}{angle}", ("off",))
                 widget.insert("end", "\n", ("off",))
                 continue
             is_locked = index < 5 and bool(locked & (1 << index))
-            is_homing = index < 5 and bool(homing & (1 << index))
-            if is_homing:
-                tag = "row_homing"
-            elif is_locked:
+            is_moving = bool(moving[index])
+            if is_locked:
                 tag = "row_locked"
+            elif is_moving:
+                tag = "row_moving"
             else:
                 tag = "row_free"
             lock_text = "[x]" if is_locked else "[ ]"
-            home_text = "[x]" if is_homing else "[ ]"
+            moving_text = "[x]" if is_moving else "[ ]"
             widget.insert(
                 "end",
-                f"{name:<7} {angle} {lock_text:<4} {home_text:<4}",
+                f"{index + 1:>2} {name:<7}{angle} {lock_text:>4} "
+                f"{moving_text:>4}",
                 (tag,))
             widget.insert("end", "\n", ("off",))
 
@@ -471,7 +540,7 @@ def last_packet_line(telemetry):
     """Arm panel footer: timestamp plus integer age."""
     received_at = telemetry.get("_received_at")
     if not isinstance(received_at, (int, float)):
-        return "Last Packet: --:--:--   |  --s ago"
+        return "Last: --:--:--   |  --s ago"
     age = max(0.0, time.time() - received_at)
     stamp = time.strftime("%H:%M:%S", time.localtime(received_at))
-    return f"Last Packet: {stamp}   |  {int(age):02d}s ago"
+    return f"Last: {stamp}   |  {int(age):02d}s ago"

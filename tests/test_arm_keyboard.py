@@ -1,7 +1,8 @@
 """Arm keyboard mode and press-state tests."""
 
 from basestation.keyboard import (
-    ARM_STATE_SIGNALS, HELD, JUST_PRESSED, JUST_RELEASED, NOT_PRESSED, Keyboard)
+    ARM_JOG_KEYS, ARM_KEY_MAP, ARM_STATE_SIGNALS, HELD, JUST_PRESSED,
+    JUST_RELEASED, NOT_PRESSED, TK_ARM_JOG_KEYS, TK_ARM_KEY_MAP, Keyboard)
 
 
 def _keyboard():
@@ -11,8 +12,9 @@ def _keyboard():
     return kb
 
 
-def _state(kb, action):
-    return kb.get_arm_state()[ARM_STATE_SIGNALS[action]]
+def _state(kb, action, include_local=False):
+    state = kb.get_arm_state(include_local=include_local)
+    return state[ARM_STATE_SIGNALS.get(action, action)]
 
 
 def test_arm_mode_emits_action_states():
@@ -60,6 +62,153 @@ def test_signal_names_are_topic_safe():
         assert ":" not in signal, action
         assert signal.replace("_", "").isalnum(), action
     assert len(set(ARM_STATE_SIGNALS.values())) == len(ARM_STATE_SIGNALS)
+
+
+def test_up_down_arrows_drive_the_gripper():
+    assert ARM_KEY_MAP["KEY_UP"] == "gripper_up"
+    assert ARM_KEY_MAP["KEY_DOWN"] == "gripper_down"
+    assert TK_ARM_KEY_MAP["up"] == "gripper_up"
+    assert TK_ARM_KEY_MAP["down"] == "gripper_down"
+    assert Keyboard.key_for_arm("gripper_up") == "up"
+    assert Keyboard.key_for_arm("gripper_down") == "down"
+
+
+def test_arrows_no_longer_jog_the_shoulder():
+    assert "KEY_UP" not in ARM_JOG_KEYS
+    assert "KEY_DOWN" not in ARM_JOG_KEYS
+    assert "up" not in TK_ARM_JOG_KEYS
+    assert "down" not in TK_ARM_JOG_KEYS
+
+
+def test_spacepilot_number_buttons_match_keyboard_locks():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons(1 << 0)          # button 1
+    assert _state(kb, "toggle_joint_lock:0") == JUST_PRESSED
+    assert _state(kb, "toggle_joint_lock:0") == HELD
+    kb.set_spacepilot_buttons(0)
+    assert _state(kb, "toggle_joint_lock:0") == JUST_RELEASED
+    assert _state(kb, "toggle_joint_lock:0") == NOT_PRESSED
+
+
+def test_spacepilot_shift_plus_number_homes_the_joint():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    # Shift and 2 arrive in the same HID report; Shift must apply first.
+    kb.set_spacepilot_buttons((1 << 12) | (1 << 1))
+    assert _state(kb, "home_joint:1") == JUST_PRESSED
+    assert _state(kb, "toggle_joint_lock:1") == NOT_PRESSED
+
+
+def test_spacepilot_releasing_shift_does_not_release_the_joint_key():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons((1 << 12) | (1 << 1))
+    assert _state(kb, "home_joint:1") == JUST_PRESSED
+    kb.set_spacepilot_buttons(1 << 1)          # release Shift only
+    assert _state(kb, "home_joint:1") == HELD
+    kb.set_spacepilot_buttons(0)
+    assert _state(kb, "home_joint:1") == JUST_RELEASED
+
+
+def test_spacepilot_shift_survives_a_mode_change():
+    kb = _keyboard()
+    kb.set_spacepilot_buttons(1 << 12)         # Shift held
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons((1 << 12) | (1 << 0))
+    assert _state(kb, "home_joint:0") == JUST_PRESSED
+
+
+def test_spacepilot_top_and_front_buttons_drive_the_gripper():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons(1 << 6)          # Top (T)
+    assert _state(kb, "gripper_up") == JUST_PRESSED
+    kb.set_spacepilot_buttons(0)
+    assert _state(kb, "gripper_up") == JUST_RELEASED
+    kb.set_spacepilot_buttons(1 << 9)          # Front (F)
+    assert _state(kb, "gripper_down") == JUST_PRESSED
+
+
+def test_spacepilot_numbers_use_the_life_map_too():
+    kb = _keyboard()
+    kb.set_mode("life")
+    kb.set_spacepilot_buttons(1 << 0)          # button 1 -> pump 1
+    assert kb.get_life_state()["pump_1"] == JUST_PRESSED
+    kb.set_spacepilot_buttons(0)
+    assert kb.get_life_state()["pump_1"] == JUST_RELEASED
+    assert ARM_JOG_KEYS["KEY_LEFT"] == ("rz", 1)
+    assert TK_ARM_JOG_KEYS["right"] == ("rz", -1)
+
+
+def test_l_locks_all_joints_and_r_starts_rest_pipeline():
+    assert ARM_KEY_MAP["KEY_L"] == "lock_all_joints"
+    assert TK_ARM_KEY_MAP["l"] == "lock_all_joints"
+    assert ARM_KEY_MAP["KEY_R"] == "rest"
+    assert TK_ARM_KEY_MAP["r"] == "rest"
+    assert Keyboard.key_for_arm("lock_all_joints") == "l"
+    assert Keyboard.key_for_arm("rest") == "r"
+
+
+def test_planar_and_target_lock_bindings():
+    assert ARM_KEY_MAP["KEY_P"] == "toggle_planar"
+    assert TK_ARM_KEY_MAP["p"] == "toggle_planar"
+    assert ARM_KEY_MAP["KEY_I"] == "toggle_position_lock"
+    assert TK_ARM_KEY_MAP["i"] == "toggle_position_lock"
+    assert ARM_KEY_MAP["KEY_O"] == "toggle_orientation_lock"
+    assert TK_ARM_KEY_MAP["o"] == "toggle_orientation_lock"
+    assert ARM_KEY_MAP["KEY_Z"] == "zenith"
+    assert TK_ARM_KEY_MAP["z"] == "zenith"
+    assert "KEY_X" not in ARM_KEY_MAP
+    assert "KEY_Q" not in ARM_KEY_MAP
+    assert Keyboard.key_for_arm("toggle_planar") == "p"
+    assert Keyboard.key_for_arm("toggle_position_lock") == "i"
+    assert Keyboard.key_for_arm("toggle_orientation_lock") == "o"
+    assert Keyboard.key_for_arm("zenith") == "z"
+    assert Keyboard.key_for_arm("position_drive") == "?"
+
+
+def test_solenoid_uses_the_s_key():
+    assert ARM_KEY_MAP["KEY_S"] == "solenoid_strike"
+    assert TK_ARM_KEY_MAP["s"] == "solenoid_strike"
+    assert Keyboard.key_for_arm("solenoid_strike") == "s"
+
+
+def test_joint_drive_key_is_removed_from_the_basestation():
+    assert "KEY_J" not in ARM_KEY_MAP
+    assert "j" not in TK_ARM_KEY_MAP
+    assert Keyboard.key_for_arm("joint_drive") == "?"
+
+
+def test_holding_lock_all_sends_only_one_press():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.press_arm("lock_all_joints")
+    assert _state(kb, "lock_all_joints", include_local=True) == JUST_PRESSED
+
+    # OS key repeat / a held key must not look like another lock command.
+    kb.press_arm("lock_all_joints")
+    assert _state(kb, "lock_all_joints", include_local=True) == HELD
+
+    kb.release_arm("lock_all_joints")
+    assert _state(kb, "lock_all_joints", include_local=True) == JUST_RELEASED
+    assert _state(
+        kb, "lock_all_joints", include_local=True) == NOT_PRESSED
+
+
+def test_lock_all_is_basestation_only():
+    assert "lock_all_joints" not in ARM_STATE_SIGNALS
+
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.press_arm("lock_all_joints")
+    assert "lock_all_joints" not in kb.get_arm_state()
+
+    local = _keyboard()
+    local.set_mode("arm")
+    local.press_arm("lock_all_joints")
+    assert (local.get_arm_state(include_local=True)["lock_all_joints"]
+            == JUST_PRESSED)
 
 
 def test_arm_signals_match_protocol():

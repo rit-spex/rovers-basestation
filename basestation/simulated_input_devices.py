@@ -28,8 +28,9 @@ import socket
 import threading
 from math import floor
 
-from basestation.gamepads import (AXIS_MAX, AXIS_MIN, DEADBAND, N64, NEUTRAL,
-                                  XBOX, XBOX_STICKS, _defaults)
+from basestation.gamepads import (AXIS_MAX, AXIS_MIN, DEADBAND,
+                                  DRIVE_SPEED_DEFAULT, N64, NEUTRAL, XBOX,
+                                  XBOX_STICKS, _defaults)
 from basestation.keyboard import (ARM_KEY_MAP, ARM_NUMBER_MAP, LIFE_KEYS,
                                   Keyboard)
 from basestation.keyboard import LIFE_SIGNALS
@@ -52,7 +53,7 @@ KEYBOARD_LABELS = {label.upper(): signal
                    for signal, label in LIFE_KEYS.items()}
 
 # Arm key label -> semantic action, from invKin202627 bindings.
-ARM_KEYBOARD_LABELS = {code.removeprefix("KEY_"): action
+ARM_KEYBOARD_LABELS = {code.removeprefix("KEY_").title(): action
                        for code, action in ARM_KEY_MAP.items()}
 ARM_NUMBER_KEYS = {code.removeprefix("KEY_"): index
                    for code, index in ARM_NUMBER_MAP.items()
@@ -60,11 +61,10 @@ ARM_NUMBER_KEYS = {code.removeprefix("KEY_"): index
                                "KEY_4", "KEY_5")}
 
 # On-screen nav keys that synthesize SpaceMouse axes for jogging.
+# Up/Down are gripper actions and come from ARM_KEYBOARD_LABELS.
 ARM_JOG_LABELS = {
     "Left": ("rz", 1),
     "Right": ("rz", -1),
-    "Up": ("ry", 1),
-    "Down": ("ry", -1),
     "PgUp": ("rx", 1),
     "PgDn": ("rx", -1),
 }
@@ -88,7 +88,7 @@ class SimGamepads:
             "sim-n64": {"name": "Simulated N64 Controller", "type": N64},
         }
         self.n64_enabled = False
-        self.drive_speed = CONSTANTS.DRIVE_SPEED.DEFAULT
+        self.drive_speed = DRIVE_SPEED_DEFAULT
         self.reverse_mode = False
         self.auto_state = CONSTANTS.AUTO_STATE.MIN
         self._stick_values = {signal: 0.0 for signal in XBOX_STICKS.values()}
@@ -209,7 +209,7 @@ class SimSpaceMouse:
 
     def set_buttons(self, buttons):
         with self._lock:
-            self._state["buttons"] = int(_clamp(buttons, 0, 65535))
+            self._state["buttons"] = int(_clamp(buttons, 0, 0xFFFFFF))
 
     def zero(self):
         with self._lock:
@@ -284,8 +284,8 @@ class SimulatorWindow:
             ttk.Label(
                 real,
                 text="Using the physical SpaceMouse over HID.\n"
-                     "Move the puck to send axes; press its buttons to "
-                     "home / toggle joint drive.",
+                     "Move the puck to send axes; the device readout shows "
+                     "its button state.",
             ).pack(anchor="w")
             notebook.add(real, text="SpaceMouse")
         self._keyboard_tab = self._build_keyboard(notebook)
@@ -456,8 +456,8 @@ class SimulatorWindow:
                 row, column, resolution=10)
         buttons = ttk.LabelFrame(frame, text="Buttons", padding=6)
         buttons.pack(fill="x", pady=(8, 0))
-        ttk.Label(buttons, text="Bitmask (0-65535)").pack(side="left")
-        mask = tk.Spinbox(buttons, from_=0, to=65535, width=8,
+        ttk.Label(buttons, text="Bitmask (0-16777215)").pack(side="left")
+        mask = tk.Spinbox(buttons, from_=0, to=0xFFFFFF, width=10,
                           command=lambda: self.spacemouse.set_buttons(
                               int(float(mask.get()))))
         mask.delete(0, "end")
@@ -517,6 +517,27 @@ class SimulatorWindow:
             for button in buttons:
                 self._clear_key_button(button)
 
+        # Enter is a global operator key (heartbeat E-STOP re-arm), so it is
+        # live in every mode, including when no module is selected.
+        for button in self._key_buttons.get("Enter", ()):
+            self._enable_key_button(button)
+            button.bind(
+                "<ButtonPress-1>",
+                lambda _event: self.keyboard.press_operator("enter"))
+            button.bind(
+                "<ButtonRelease-1>",
+                lambda _event: self.keyboard.release_operator("enter"))
+
+        # Esc is also global: hold it down to mute all rover transmission.
+        for button in self._key_buttons.get("Esc", ()):
+            self._enable_key_button(button)
+            button.bind(
+                "<ButtonPress-1>",
+                lambda _event: self.keyboard.press_comms_mute("sim"))
+            button.bind(
+                "<ButtonRelease-1>",
+                lambda _event: self.keyboard.release_comms_mute("sim"))
+
         if self._mode == "life":
             self._keyboard_hint.config(
                 text="Blue keys send life-detection commands; grey keys "
@@ -532,11 +553,13 @@ class SimulatorWindow:
                         lambda _event, s=signal: self.keyboard.release(s))
         elif self._mode == "arm":
             self._keyboard_hint.config(
-                text="Blue keys send arm commands (invKin202627 bindings). "
-                     "F flip, H home, I position, J joint, V PnP, X planar, "
-                     "G guide, L/O locks, S solenoid. Shift+1-5 homes "
-                     "one joint; 1-5 toggles its lock. Hold arrows to jog "
-                     "base/shoulder and PgUp/PgDn for the elbow.")
+                text="Blue keys send arm commands. "
+                     "F flip, H home, V PnP, P planar, "
+                     "G guide, I pos lock, O ori lock, L locks all joints, "
+                     "R rest (future), S solenoid, Z zenith. Shift+1-5 homes "
+                     "one joint; 1-5 toggles its lock. Hold Left/Right to "
+                     "jog the base, PgUp/PgDn for the elbow; Up/Down drive "
+                     "the gripper.")
             for label, action in ARM_KEYBOARD_LABELS.items():
                 for button in self._key_buttons.get(label, ()):
                     self._enable_key_button(button)

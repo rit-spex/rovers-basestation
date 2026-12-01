@@ -77,6 +77,10 @@ DEADBAND = CONSTANTS.TIMING.DEADBAND_THRESHOLD
 # fine for a boolean but revisit if a trigger ever needs analog values.
 TRIGGER_PRESS_RAW = float(os.environ.get("XBEE_TRIGGER_THRESHOLD", "0.05")) * 255
 
+# Start stationary even though the shared protocol default is 25%; the
+# operator must deliberately dial the drive speed up.
+DRIVE_SPEED_DEFAULT = 0
+
 _ENCODER = MessageEncoder()
 
 
@@ -106,15 +110,19 @@ class Gamepads:
         hold START  + D-pad left/right -> drive speed -/+25%
         hold START + LEFT/RIGHT bumper -> autonomous state -1/+1
         HOME button                  -> quit
+
+    Disconnecting a controller invokes ``on_disconnect`` instead of
+    quitting; the basestation uses that to mute transmission briefly.
     """
 
-    def __init__(self, on_quit=None, scan: bool = True):
+    def __init__(self, on_quit=None, on_disconnect=None, scan: bool = True):
         self._on_quit = on_quit or (lambda: None)
+        self._on_disconnect = on_disconnect or (lambda: None)
         self._lock = threading.Lock()
         self.states = {XBOX: _defaults(MSG.XBOX_ID), N64: _defaults(MSG.N64_ID)}
         self._stick_values = {signal: 0.0 for signal in XBOX_STICKS.values()}
         self.devices = {}  # device key -> {"name": str, "type": str}
-        self.drive_speed = CONSTANTS.DRIVE_SPEED.DEFAULT
+        self.drive_speed = DRIVE_SPEED_DEFAULT
         self.reverse_mode = False
         self.auto_state = CONSTANTS.AUTO_STATE.MIN
         self._held = {"BTN_SELECT": False, "BTN_START": False}
@@ -193,8 +201,8 @@ class Gamepads:
         with self._lock:
             info = self.devices.pop(key, None)
         if info:
-            log.info("Controller disconnected: %s - quitting", info["name"])
-            self._on_quit()
+            log.info("Controller disconnected: %s", info["name"])
+            self._on_disconnect()
 
     def _reader(self, device, key, ctype):
         while not self._stop.is_set():
