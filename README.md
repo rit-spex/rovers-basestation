@@ -7,7 +7,7 @@ from the rover is decoded and shown in a tkinter GUI.
 
 ```
                       XBee radio / UDP
-                      
+
   +----------------+  ----------------->  +-----------------+
   | BASESTATION    |   controller data    |  ROVER (ROS 2)  |
   | (Raspberry Pi) |  <-----------------  |  (Jetson Orin)  |
@@ -32,6 +32,17 @@ python -m venv .venv
 source .venv/bin/activate       # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
+
+On Linux, install the SpaceMouse udev rule so the HID reader can open
+the device without root:
+
+```bash
+sudo cp tools/spacemouse.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=usb
+```
+
+Replug the SpaceMouse after installing the rule.
 
 ## Running
 
@@ -88,6 +99,57 @@ SpaceMouse (sent to the rover over the normal link):
 ```bash
 python -m basestation --sim-inputs --real-spacemouse
 ```
+
+### SpacePilot LCD
+
+The SpacePilot's 240x64 monochrome LCD is driven through the optional
+[jtsiomb/3dxdisp](https://github.com/jtsiomb/3dxdisp) library. Only the
+SpacePilot (USB `046d:c625`) has an LCD; SpaceMouse Wireless, SpaceMouse
+Pro, and SpaceNavigator models are displayless, so the basestation logs
+that the LCD is unavailable and keeps running normally. Prepare the Pi
+once:
+
+```bash
+./tools/setup_spacemouse_lcd.sh
+```
+
+That script installs the build dependencies, writes
+`/etc/udev/rules.d/3dxdisp.rules` for USB ID `046d:c625`, installs
+`tools/spacemouse.rules` as `/etc/udev/rules.d/99-spacemouse.rules`,
+compiles `lib3dxdisp.so` (upstream only builds a static archive), and runs
+`ldconfig`. Pillow comes from `requirements.txt`. Then:
+
+```bash
+python -m basestation                  # LCD status starts automatically
+python tools/spacemouse_lcd.py --probe     # library + device check
+python tools/spacemouse_lcd.py --text "hello rover"
+```
+
+The live screen refreshes once per second. In Arm mode it shows a
+four-column split: SpaceMouse axes, joint angles with per-joint lock and
+homing icons, mode/limit buttons, and action/state rows. Other modes show
+the link, drive speed, SpaceMouse axes, and Xbox sticks. While the rover is
+E-stopped, or before telemetry arrives and after it goes stale (2.5 s), the
+whole screen shows a centered `RIT SPEX Rovers` splash. `tdx_update` is a
+burst of blocking HID feature reports, so it runs on its own thread and never
+on the 40 ms control loop. Everything is optional: without the library,
+Pillow, or the device the basestation logs it and keeps running.
+
+### SpacePilot buttons
+
+The SpacePilot's 24-bit button report is bridged into the normal keyboard
+state machine, so the buttons follow the active mode's bindings:
+
+| SpacePilot button | Keyboard equivalent |
+| --- | --- |
+| `1`-`6` | `1`-`6` |
+| `Shift` | Left Shift |
+| `Top` (T) | Up arrow (gripper up in Arm mode) |
+| `Front` (F) | Down arrow (gripper down in Arm mode) |
+
+In Arm mode `1`-`5` toggle joint locks and `Shift`+`1`-`5` home joints; in
+Life Detection mode `1`-`4` fire pumps 1-4. Other buttons remain in the
+`buttons` value sent to the rover but have no local binding.
 
 The main basestation Arm panel shows a joint table with each joint's
 current angle, motor lock (`X`), and active homing (`X`), an end-effector
@@ -150,6 +212,7 @@ basestation/
   app.py         control loop + main()
   gamepads.py    Xbox/N64 reading, mode flags, hotplug
   spacemouse.py  SpaceMouse HID reader
+  spacemouse_lcd.py  SpacePilot LCD driver (ctypes + Pillow)
   keyboard.py    life/arm keys with press states
   simulated_input_devices.py  simulated controllers + panel (--sim-inputs)
   arm_view/      standalone 3D renderer (not wired into the app)
@@ -157,7 +220,8 @@ basestation/
   gui.py         tkinter GUI + headless fallback
   gui_arm_elements.py  Arm panel: joint table, pose, modes, errors
   protocol.py    shared rovers-protocol import shim
-tools/           debug_gamepad.py, gps_reader.py
+tools/           debug_gamepad.py, gps_reader.py, spacemouse_lcd.py,
+                 setup_spacemouse_lcd.sh
 auto_boot/       systemd service for the Pi
 tests/           wire-format and behavior tests
 ```
