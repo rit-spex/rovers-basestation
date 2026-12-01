@@ -37,7 +37,7 @@ log = logging.getLogger(__name__)
 # HID report ids emitted by 3Dconnexion devices
 _REPORT_TRANSLATION = 0x01  # x, y, z (or full 6DOF on some models)
 _REPORT_ROTATION = 0x02     # rx, ry, rz on models that split reports
-_REPORT_BUTTONS = 0x03      # uint16 button bitmask
+_REPORT_BUTTONS = 0x03      # 16-bit or 24-bit button bitmask
 
 _AXES = ("x", "y", "z", "rx", "ry", "rz")
 # Per-axis device orientation.  This is the sign table the rover arm teleop
@@ -326,8 +326,12 @@ class SpaceMouse:
                 self._set_axes(("x", "y", "z"),
                                struct.unpack("<hhh", body[:6]))
         elif report_id == _REPORT_BUTTONS and len(body) >= 2:
+            # The SpacePilot sends a 24-bit mask (report 03 B1 B2 B3);
+            # older SpaceMouse models send 16 bits.
+            width = 3 if len(body) >= 3 else 2
             with self._lock:
-                self._state["buttons"] = struct.unpack("<H", body[:2])[0]
+                self._state["buttons"] = int.from_bytes(
+                    body[:width], "little")
 
     def _set_axes(self, axes, values):
         with self._lock:

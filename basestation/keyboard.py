@@ -22,6 +22,10 @@ Arm actions are edge-triggered on the rover, but the basestation owns the
 key map and sends each action's press state (0-3) instead of a key
 bitmask, so the rover only acts on "just pressed".
 
+SpacePilot buttons are bridged through the same key handler: number
+buttons 1-6, Shift, and Top/Front behave exactly like the matching
+keyboard keys in whichever mode is active.
+
 In Arm mode the Left/Right and PageUp/PageDown keys jog the arm by
 synthesizing SpaceMouse axes, while Up/Down drive the gripper.
 
@@ -187,6 +191,29 @@ TK_ARM_JOG_KEYS = {
 # Arrow keys that the GUI fallback must not steal from text widgets.
 TK_NAV_KEYS = frozenset(TK_ARM_JOG_KEYS) | {"up", "down"}
 
+# SpacePilot (046d:c625) buttons feed the same key handler as the physical
+# keyboard, so number and Shift behave exactly like their keyboard
+# counterparts: life pumps, arm joint locks, and Shift+number homing.
+# The Top and Front view buttons act as Up/Down, which drive the gripper
+# in Arm mode.
+SPACEPILOT_BUTTON_KEYS = {
+    0: "KEY_1",
+    1: "KEY_2",
+    2: "KEY_3",
+    3: "KEY_4",
+    4: "KEY_5",
+    5: "KEY_6",
+    6: "KEY_UP",       # Top (T)
+    9: "KEY_DOWN",     # Front (F)
+    12: "KEY_LEFTSHIFT",
+}
+SPACEPILOT_BUTTON_MASK = 0xFFFFFF
+SPACEPILOT_SHIFT_BIT = 12
+# Apply the modifier before keys pressed in the same report, and release
+# modified keys before the modifier.
+SPACEPILOT_PRESS_ORDER = (12, 0, 1, 2, 3, 4, 5, 6, 9)
+SPACEPILOT_RELEASE_ORDER = (0, 1, 2, 3, 4, 5, 6, 9, 12)
+
 # Operator keys are global: they stay active in every module mode.  Enter
 # clears a latched rover E-STOP, so it must not depend on the life/arm maps.
 OPERATOR_SIGNALS = ("enter",)
@@ -225,6 +252,7 @@ class Keyboard:
         self._operator_release_pending = set()
         self._jog_axes = {}
         self._shift_down = False
+        self._spacepilot_buttons = 0
         self._present = False       # a physical keyboard is enumerated
         self._tk_active = False     # the GUI fallback has produced input
         self._stop = threading.Event()
@@ -282,7 +310,9 @@ class Keyboard:
             self._mode = mode
             self._reset_life_locked()
             self._reset_arm_locked()
-            self._shift_down = False
+            # Keep a held SpacePilot Shift across a mode change.
+            self._shift_down = bool(
+                self._spacepilot_buttons & (1 << SPACEPILOT_SHIFT_BIT))
 
     def get_life_state(self) -> dict:
         """Snapshot the life-detection key states and advance transients."""
@@ -433,6 +463,29 @@ class Keyboard:
             self._tk_active = True
             self._arm_key_release(action)
 
+    def set_spacepilot_buttons(self, buttons):
+        """Bridge a SpacePilot button mask to the keyboard key maps.
+
+        Number buttons 1-6, Shift, and Top/Front are translated to the
+        matching keyboard codes, so the active mode decides what they do
+        instead of a second binding table living here.
+        """
+        buttons = int(buttons or 0) & SPACEPILOT_BUTTON_MASK
+        with self._lock:
+            changed = self._spacepilot_buttons ^ buttons
+            self._spacepilot_buttons = buttons
+            if not changed:
+                return
+            self._tk_active = True
+            for bit in SPACEPILOT_RELEASE_ORDER:
+                if changed & (1 << bit) and not (buttons & (1 << bit)):
+                    self._handle_key_locked(
+                        SPACEPILOT_BUTTON_KEYS[bit], False)
+            for bit in SPACEPILOT_PRESS_ORDER:
+                if changed & (1 << bit) and buttons & (1 << bit):
+                    self._handle_key_locked(
+                        SPACEPILOT_BUTTON_KEYS[bit], True)
+
     def bind_tkinter(self, root):
         """Use the GUI window as a fallback key source when focused."""
         root.bind("<KeyPress>", self._on_tk_event(pressed=True))
@@ -563,58 +616,64 @@ class Keyboard:
             for event in events or ():
                 if event.ev_type != "Key":
                     continue
-                if event.code in ("KEY_LEFTSHIFT", "KEY_RIGHTSHIFT"):
-                    with self._lock:
-                        self._shift_down = event.state != 0
-                    continue
-
                 with self._lock:
-                    if event.code == "KEY_ESC":
-                        # Hold to mute all transmission; release resumes it.
-                        self._set_comms_mute(
-                            "keyboard", event.state != 0)
-                        continue
+                    self._handle_key_locked(
+                        event.code, event.state != 0)
 
-                    operator_signal = OPERATOR_KEY_MAP.get(event.code)
-                    if operator_signal is not None:
-                        if event.state == 0:
-                            self._release_operator(operator_signal)
-                        else:  # 1 = press, 2 = OS key repeat
-                            self._press_operator(operator_signal)
-                        continue
+    def _handle_key_locked(self, code, pressed):
+        """Apply one key edge to the active mode's map.
 
-                    mode = self._mode
-                    if mode == "life":
-                        signal = LIFE_KEY_MAP.get(event.code)
-                        if signal is None:
-                            continue
-                        if event.state == 0:
-                            self._release_life(signal)
-                        else:  # 1 = press, 2 = OS key repeat
-                            self._press_life(signal)
-                    elif mode == "arm":
-                        jog = ARM_JOG_KEYS.get(event.code)
-                        if jog is not None:
-                            axis, sign = jog
-                            if event.state == 0:
-                                self._release_jog(axis, sign)
-                            else:
-                                self._press_jog(axis, sign)
-                            continue
-                        action = ARM_KEY_MAP.get(event.code)
-                        if action is None:
-                            index = ARM_NUMBER_MAP.get(event.code)
-                            if index is not None:
-                                action = (
-                                    f"home_joint:{index}"
-                                    if self._shift_down
-                                    else f"toggle_joint_lock:{index}")
-                        if action is None:
-                            continue
-                        if event.state == 0:
-                            self._arm_key_release(action)
-                        else:
-                            self._arm_press(action)
+        The evdev reader and the SpacePilot button bridge both call this,
+        so a SpacePilot button follows exactly the same bindings as the
+        matching keyboard key.
+        """
+        if code in ("KEY_LEFTSHIFT", "KEY_RIGHTSHIFT"):
+            self._shift_down = pressed
+            return
+        if code == "KEY_ESC":
+            # Hold to mute all transmission; release resumes it.
+            self._set_comms_mute("keyboard", pressed)
+            return
+
+        operator_signal = OPERATOR_KEY_MAP.get(code)
+        if operator_signal is not None:
+            if pressed:
+                self._press_operator(operator_signal)
+            else:
+                self._release_operator(operator_signal)
+            return
+
+        if self._mode == "life":
+            signal = LIFE_KEY_MAP.get(code)
+            if signal is None:
+                return
+            if pressed:
+                self._press_life(signal)
+            else:
+                self._release_life(signal)
+        elif self._mode == "arm":
+            jog = ARM_JOG_KEYS.get(code)
+            if jog is not None:
+                axis, sign = jog
+                if pressed:
+                    self._press_jog(axis, sign)
+                else:
+                    self._release_jog(axis, sign)
+                return
+            action = ARM_KEY_MAP.get(code)
+            if action is None:
+                index = ARM_NUMBER_MAP.get(code)
+                if index is not None:
+                    action = (
+                        f"home_joint:{index}"
+                        if self._shift_down
+                        else f"toggle_joint_lock:{index}")
+            if action is None:
+                return
+            if pressed:
+                self._arm_press(action)
+            else:
+                self._arm_key_release(action)
 
     def _monitor(self):
         """Track physical keyboard presence (issues #25/#26)."""

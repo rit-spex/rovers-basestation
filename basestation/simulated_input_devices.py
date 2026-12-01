@@ -209,7 +209,7 @@ class SimSpaceMouse:
 
     def set_buttons(self, buttons):
         with self._lock:
-            self._state["buttons"] = int(_clamp(buttons, 0, 65535))
+            self._state["buttons"] = int(_clamp(buttons, 0, 0xFFFFFF))
 
     def zero(self):
         with self._lock:
@@ -456,8 +456,8 @@ class SimulatorWindow:
                 row, column, resolution=10)
         buttons = ttk.LabelFrame(frame, text="Buttons", padding=6)
         buttons.pack(fill="x", pady=(8, 0))
-        ttk.Label(buttons, text="Bitmask (0-65535)").pack(side="left")
-        mask = tk.Spinbox(buttons, from_=0, to=65535, width=8,
+        ttk.Label(buttons, text="Bitmask (0-16777215)").pack(side="left")
+        mask = tk.Spinbox(buttons, from_=0, to=0xFFFFFF, width=10,
                           command=lambda: self.spacemouse.set_buttons(
                               int(float(mask.get()))))
         mask.delete(0, "end")

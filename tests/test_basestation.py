@@ -739,6 +739,26 @@ def test_release_sends_zero_burst_then_goes_quiet():
     link.close()
 
 
+def test_spacepilot_button_press_reaches_the_arm_state():
+    """The control loop feeds SpacePilot button edges into the key map."""
+    keyboard = Keyboard()
+    keyboard._release_debounce = 0.0
+    keyboard.set_mode("arm")
+    link, sent = capture_link()
+    station = make_station(make_gamepads(), link, keyboard=keyboard)
+    station.spacemouse = SimpleNamespace(
+        get_state=lambda: {"buttons": 1},  # SpacePilot button 1
+        is_connected=lambda: True)
+
+    station.cycle()
+    frames = frames_for(sent, MSG.ARM_STATE_ID)
+    assert frames
+    states = [ENCODER.decode_data(frame)[0] for frame in frames]
+    assert any(state["toggle_joint_lock_0"] == JUST_PRESSED
+               for state in states)
+    link.close()
+
+
 def test_arm_edge_once_held_streams_release_bursts():
     """Press edges go out once, held jogs stream, and releases are repeated.
 

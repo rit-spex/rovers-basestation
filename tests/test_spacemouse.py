@@ -49,6 +49,15 @@ def test_buttons_report():
     assert sm.get_state()["buttons"] == 0b11
 
 
+def test_spacepilot_buttons_report_is_24_bit():
+    """The SpacePilot sends report 03 B1 B2 B3, not a uint16."""
+    sm = SpaceMouse()
+    sm._process_report(bytes([0x03, 0x00, 0x10, 0x00]))  # Shift
+    assert sm.get_state()["buttons"] == 0x001000
+    sm._process_report(bytes([0x03, 0x01, 0x00, 0x01]))  # bits 0 and 20
+    assert sm.get_state()["buttons"] == 0x010001
+
+
 def test_hidraw_candidates_parse_sysfs_uevent(tmp_path, monkeypatch):
     entries = {
         "hidraw0": "HID_ID=0003:000080EE:00000021\nHID_NAME=VirtualBox USB Tablet\n",

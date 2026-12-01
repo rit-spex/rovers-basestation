@@ -377,6 +377,10 @@ class BaseStation:
 
         spacemouse_state = self.spacemouse.get_state()
         spacemouse_connected = self.spacemouse.is_connected()
+        # SpacePilot number/Shift/Top/Front buttons are keyboard keys on
+        # the basestation; inject their edges before the key snapshots.
+        self.keyboard.set_spacepilot_buttons(
+            spacemouse_state.get("buttons", 0))
         # Nav jog keys (Left/Right, PageUp/PageDown) synthesize SpaceMouse
         # axes.  The rover latches axes, so holding a key keeps the arm
         # moving until release.
@@ -386,9 +390,13 @@ class BaseStation:
             spacemouse_state.update(jog)
         # Still sent when the device is disconnected: the reader's state is
         # zeroed then, and the release burst tells the rover to stop moving.
+        # The wire field is 16 bits; SpacePilot bits 16-20 stay local.
+        wire_spacemouse = dict(spacemouse_state)
+        wire_spacemouse["buttons"] = (
+            int(wire_spacemouse.get("buttons", 0)) & 0xFFFF)
         self._send_stream(
-            "spacemouse", MSG.SPACEMOUSE_ID, spacemouse_state,
-            any(spacemouse_state.values()))
+            "spacemouse", MSG.SPACEMOUSE_ID, wire_spacemouse,
+            any(wire_spacemouse.values()))
 
         keyboard_state = None
         if self.keyboard.is_connected():

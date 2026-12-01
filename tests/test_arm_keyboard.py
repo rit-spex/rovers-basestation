@@ -78,6 +78,65 @@ def test_arrows_no_longer_jog_the_shoulder():
     assert "KEY_DOWN" not in ARM_JOG_KEYS
     assert "up" not in TK_ARM_JOG_KEYS
     assert "down" not in TK_ARM_JOG_KEYS
+
+
+def test_spacepilot_number_buttons_match_keyboard_locks():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons(1 << 0)          # button 1
+    assert _state(kb, "toggle_joint_lock:0") == JUST_PRESSED
+    assert _state(kb, "toggle_joint_lock:0") == HELD
+    kb.set_spacepilot_buttons(0)
+    assert _state(kb, "toggle_joint_lock:0") == JUST_RELEASED
+    assert _state(kb, "toggle_joint_lock:0") == NOT_PRESSED
+
+
+def test_spacepilot_shift_plus_number_homes_the_joint():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    # Shift and 2 arrive in the same HID report; Shift must apply first.
+    kb.set_spacepilot_buttons((1 << 12) | (1 << 1))
+    assert _state(kb, "home_joint:1") == JUST_PRESSED
+    assert _state(kb, "toggle_joint_lock:1") == NOT_PRESSED
+
+
+def test_spacepilot_releasing_shift_does_not_release_the_joint_key():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons((1 << 12) | (1 << 1))
+    assert _state(kb, "home_joint:1") == JUST_PRESSED
+    kb.set_spacepilot_buttons(1 << 1)          # release Shift only
+    assert _state(kb, "home_joint:1") == HELD
+    kb.set_spacepilot_buttons(0)
+    assert _state(kb, "home_joint:1") == JUST_RELEASED
+
+
+def test_spacepilot_shift_survives_a_mode_change():
+    kb = _keyboard()
+    kb.set_spacepilot_buttons(1 << 12)         # Shift held
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons((1 << 12) | (1 << 0))
+    assert _state(kb, "home_joint:0") == JUST_PRESSED
+
+
+def test_spacepilot_top_and_front_buttons_drive_the_gripper():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.set_spacepilot_buttons(1 << 6)          # Top (T)
+    assert _state(kb, "gripper_up") == JUST_PRESSED
+    kb.set_spacepilot_buttons(0)
+    assert _state(kb, "gripper_up") == JUST_RELEASED
+    kb.set_spacepilot_buttons(1 << 9)          # Front (F)
+    assert _state(kb, "gripper_down") == JUST_PRESSED
+
+
+def test_spacepilot_numbers_use_the_life_map_too():
+    kb = _keyboard()
+    kb.set_mode("life")
+    kb.set_spacepilot_buttons(1 << 0)          # button 1 -> pump 1
+    assert kb.get_life_state()["pump_1"] == JUST_PRESSED
+    kb.set_spacepilot_buttons(0)
+    assert kb.get_life_state()["pump_1"] == JUST_RELEASED
     assert ARM_JOG_KEYS["KEY_LEFT"] == ("rz", 1)
     assert TK_ARM_JOG_KEYS["right"] == ("rz", -1)
 

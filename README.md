@@ -135,6 +135,22 @@ burst of blocking HID feature reports, so it runs on its own thread and never
 on the 40 ms control loop. Everything is optional: without the library,
 Pillow, or the device the basestation logs it and keeps running.
 
+### SpacePilot buttons
+
+The SpacePilot's 24-bit button report is bridged into the normal keyboard
+state machine, so the buttons follow the active mode's bindings:
+
+| SpacePilot button | Keyboard equivalent |
+| --- | --- |
+| `1`-`6` | `1`-`6` |
+| `Shift` | Left Shift |
+| `Top` (T) | Up arrow (gripper up in Arm mode) |
+| `Front` (F) | Down arrow (gripper down in Arm mode) |
+
+In Arm mode `1`-`5` toggle joint locks and `Shift`+`1`-`5` home joints; in
+Life Detection mode `1`-`4` fire pumps 1-4. Other buttons remain in the
+`buttons` value sent to the rover but have no local binding.
+
 The main basestation Arm panel shows a numbered joint table with each
 joint's current angle, motor lock (`X`), and a `MOVE` flag that lights
 when the angle changed in the last 0.25 seconds, an end-effector pose
