@@ -106,6 +106,10 @@ class SimGamepads:
                 states[N64] = _defaults(MSG.N64_ID)
             return states, devices
 
+    def raw_sticks(self):
+        with self._lock:
+            return dict(self._stick_values)
+
     def set_n64_enabled(self, enabled):
         with self._lock:
             self.n64_enabled = bool(enabled)

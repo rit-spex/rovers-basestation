@@ -411,6 +411,16 @@ class Keyboard:
             self._tk_active = True
             self._release_operator(signal)
 
+    def pulse_operator(self, signal: str):
+        """Queue a one-cycle operator press/release without GUI fallback.
+
+        Used by non-keyboard sources (the gamepad trigger combo) so the
+        rover sees the same press edge as a real Enter key.
+        """
+        with self._lock:
+            self._press_operator(signal)
+            self._release_operator(signal)
+
     def press_comms_mute(self, source: str = "keyboard"):
         """Hold transmission off for one Esc source."""
         with self._lock:

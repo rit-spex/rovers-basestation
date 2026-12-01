@@ -20,6 +20,7 @@ it can be handed straight to the encoder.
 import logging
 import os
 import threading
+import time
 from math import floor
 
 from basestation.protocol import CONSTANTS, MSG, MessageEncoder, env_flag
@@ -35,7 +36,7 @@ XBOX = CONSTANTS.XBOX.NAME
 N64 = CONSTANTS.N64.NAME
 SPACEMOUSE = "spacemouse"
 
-# Raw evdev code -> protocol signal name
+# Raw event code -> protocol signal name
 XBOX_BUTTONS = {
     "BTN_SOUTH": CONSTANTS.XBOX.BUTTON.A_STR,
     "BTN_EAST": CONSTANTS.XBOX.BUTTON.B_STR,
@@ -77,9 +78,14 @@ DEADBAND = CONSTANTS.TIMING.DEADBAND_THRESHOLD
 # fine for a boolean but revisit if a trigger ever needs analog values.
 TRIGGER_PRESS_RAW = float(os.environ.get("XBEE_TRIGGER_THRESHOLD", "0.05")) * 255
 
-# Start stationary even though the shared protocol default is 25%; the
-# operator must deliberately dial the drive speed up.
+# Start stationary; the operator must deliberately dial the drive speed up.
 DRIVE_SPEED_DEFAULT = 0
+
+# Triple-press both triggers inside this window to re-arm a latched E-STOP.
+ESTOP_RESET_TRIGGER_WINDOW_SEC = 2.0
+
+TRIGGER_LT = CONSTANTS.XBOX.TRIGGER.AXIS_LT_STR
+TRIGGER_RT = CONSTANTS.XBOX.TRIGGER.AXIS_RT_STR
 
 _ENCODER = MessageEncoder()
 
@@ -115,24 +121,27 @@ class Gamepads:
     quitting; the basestation uses that to mute transmission briefly.
     """
 
-    def __init__(self, on_quit=None, on_disconnect=None, scan: bool = True):
+    def __init__(self, on_quit=None, on_disconnect=None, on_estop_reset=None,
+                 scan: bool = True):
         self._on_quit = on_quit or (lambda: None)
         self._on_disconnect = on_disconnect or (lambda: None)
+        self._on_estop_reset = on_estop_reset or (lambda: None)
         self._lock = threading.Lock()
         self.states = {XBOX: _defaults(MSG.XBOX_ID), N64: _defaults(MSG.N64_ID)}
         self._stick_values = {signal: 0.0 for signal in XBOX_STICKS.values()}
+        self._both_triggers_down = False
+        self._both_trigger_times = []
         self.devices = {}  # device key -> {"name": str, "type": str}
         self.drive_speed = DRIVE_SPEED_DEFAULT
         self.reverse_mode = False
         self.auto_state = CONSTANTS.AUTO_STATE.MIN
         self._held = {"BTN_SELECT": False, "BTN_START": False}
-        # ponytail: sticks assumed signed 16-bit; set XBEE_JOYSTICK_RAW_MODE=
-        # unsigned for adapters that report 0..255 instead
+        # Sticks arrive as raw event values.  Most pads use signed 16-bit;
+        # set XBEE_JOYSTICK_RAW_MODE=unsigned for adapters that report 0..255.
         raw_mode = (os.environ.get("XBEE_JOYSTICK_RAW_MODE") or "").strip().lower()
         self._unsigned_sticks = raw_mode == "unsigned"
-        if not self._unsigned_sticks:
-            log.info("Sticks assumed signed 16-bit; set "
-                     "XBEE_JOYSTICK_RAW_MODE=unsigned if drive does not respond")
+        log.info("Drive speed starts at %d%% "
+                 "(hold START + D-pad left/right to change)", self.drive_speed)
         self._stop = threading.Event()
         self._readers = {}  # device key -> reader thread
 
@@ -153,6 +162,21 @@ class Gamepads:
         with self._lock:
             states = {name: dict(values) for name, values in self.states.items()}
             return states, dict(self.devices)
+
+    def raw_sticks(self) -> dict:
+        """Normalized stick values before drive-speed and reverse scaling."""
+        with self._lock:
+            return dict(self._stick_values)
+
+    def set_drive_speed(self, speed: int):
+        """Set the drive-speed percent, clamped to the protocol range."""
+        speed = max(CONSTANTS.DRIVE_SPEED.MIN,
+                    min(CONSTANTS.DRIVE_SPEED.MAX, int(speed)))
+        with self._lock:
+            if speed == self.drive_speed:
+                return
+            self.drive_speed = speed
+            self._recalc_sticks_locked()
 
     def stop(self):
         self._stop.set()
@@ -200,6 +224,8 @@ class Gamepads:
     def _remove_device(self, key):
         with self._lock:
             info = self.devices.pop(key, None)
+            self._both_triggers_down = False
+            self._both_trigger_times.clear()
         if info:
             log.info("Controller disconnected: %s", info["name"])
             self._on_disconnect()
@@ -226,8 +252,7 @@ class Gamepads:
         if code in DPAD_CODES:
             self._handle_dpad(ctype, code, int(state))
         elif code in XBOX_TRIGGERS and ctype == XBOX:
-            with self._lock:
-                self.states[XBOX][XBOX_TRIGGERS[code]] = state > TRIGGER_PRESS_RAW
+            self._handle_trigger(XBOX_TRIGGERS[code], state)
         elif code in XBOX_STICKS and ctype == XBOX:
             self._handle_stick(XBOX_STICKS[code], state)
         elif code.startswith("BTN"):
@@ -317,6 +342,27 @@ class Gamepads:
         with self._lock:
             self._stick_values[signal] = value
             self._recalc_sticks_locked()
+
+    def _handle_trigger(self, signal, raw):
+        pressed = raw > TRIGGER_PRESS_RAW
+        reset = False
+        with self._lock:
+            self.states[XBOX][signal] = pressed
+            both = (self.states[XBOX][TRIGGER_LT]
+                    and self.states[XBOX][TRIGGER_RT])
+            if both and not self._both_triggers_down:
+                now = time.monotonic()
+                self._both_trigger_times = [
+                    stamp for stamp in self._both_trigger_times
+                    if now - stamp <= ESTOP_RESET_TRIGGER_WINDOW_SEC
+                ]
+                self._both_trigger_times.append(now)
+                if len(self._both_trigger_times) >= 3:
+                    self._both_trigger_times.clear()
+                    reset = True
+            self._both_triggers_down = both
+        if reset:
+            self._on_estop_reset()
 
     def _recalc_sticks_locked(self):
         multiplier = self.drive_speed / 100

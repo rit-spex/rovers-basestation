@@ -166,6 +166,7 @@ class BaseStation:
         self._mode_listeners = []
         self._mode_applied = False
         self.telemetry = {}
+        self._estop_drive_reset_logged = False
         # Reasons transmission is currently muted.  Esc adds "escape" while
         # held; a device disconnect adds "disconnect" until its timer fires.
         self._comms_holds = set()
@@ -181,7 +182,8 @@ class BaseStation:
         else:
             self.gamepads = Gamepads(
                 on_quit=self.request_quit,
-                on_disconnect=self._handle_device_disconnect)
+                on_disconnect=self._handle_device_disconnect,
+                on_estop_reset=self._pulse_estop_rearm)
             self.spacemouse = SpaceMouse(
                 on_disconnect=self._handle_device_disconnect)
             self.keyboard = Keyboard(
@@ -266,6 +268,14 @@ class BaseStation:
             timer.start()
             self._apply_comms_holds_locked()
 
+    def _pulse_estop_rearm(self):
+        """Send the operator Enter edge from the gamepad trigger combo."""
+        keyboard = getattr(self, "keyboard", None)
+        if keyboard is None:
+            return
+        log.info("Triple trigger press: re-arming rover E-STOP")
+        keyboard.pulse_operator("enter")
+
     def _clear_device_disconnect_hold(self, seq: int):
         with self._comms_hold_lock:
             if seq != self._disconnect_seq:
@@ -311,6 +321,14 @@ class BaseStation:
         data["_received_at"] = time.time()
         with self._telemetry_lock:
             self.telemetry.update(data)
+            estop = bool(self.telemetry.get("rover_estop"))
+        if estop:
+            if not self._estop_drive_reset_logged:
+                log.warning("Rover E-STOP: drive speed reset to 0%")
+                self._estop_drive_reset_logged = True
+            self.gamepads.set_drive_speed(CONSTANTS.DRIVE_SPEED.MIN)
+        else:
+            self._estop_drive_reset_logged = False
 
     def telemetry_snapshot(self) -> dict:
         with self._telemetry_lock:
@@ -438,6 +456,7 @@ class BaseStation:
         snapshot = {
             "devices": devices,
             "states": states,
+            "raw_sticks": self.gamepads.raw_sticks(),
             # None tells the GUI to hide the SpaceMouse readout while the
             # device is unplugged; the wire state above is still sent so the
             # release burst can stop the rover.

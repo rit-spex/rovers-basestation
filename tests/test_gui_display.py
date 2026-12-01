@@ -20,6 +20,19 @@ from basestation.keyboard import (HELD, JUST_PRESSED, JUST_RELEASED,
 NOW = 1000.0
 
 
+def test_xbox_table_shows_raw_sticks_and_zero_speed_hint():
+    lines = Display._xbox_table(
+        {"AXIS_LY": 100, "AXIS_RY": 100},
+        {"AXIS_LY": 0.5, "AXIS_RY": -0.5},
+        0,
+    )
+    text = "\n".join(lines)
+    assert "Raw" in text
+    assert "+0.50" in text
+    assert "-0.50" in text
+    assert "Drive speed 0%" in text
+
+
 def test_no_telemetry_ever_is_not_stale():
     # The pad/keyboard/devices and link status must stay visible while the
     # rover is connected but silent; only stale rover data is cleared.

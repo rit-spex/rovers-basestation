@@ -234,6 +234,7 @@ is reachable it falls back to the headless display automatically.
 |-------|--------|
 | Xbox left/right stick (Y) | drive |
 | Xbox LT / RT | trigger buttons |
+| triple-press both triggers within 2 s | re-arm the rover after a heartbeat E-STOP (same as Enter) |
 | hold START + Xbox LB / RB | autonomous state -1 / +1 |
 | hold SELECT + D-pad up/down | reverse mode on/off |
 | hold START + D-pad left/right | decrease/increase drive speed by 25% |
@@ -253,7 +254,11 @@ is reachable it falls back to the headless display automatically.
 | SpaceMouse | 6DOF arm control |
 
 Drive speed starts at **0%**, so the sticks stay neutral until you hold
-START + D-pad right to raise it.
+START + D-pad right to raise it. The Xbox readout shows both the scaled
+stick values and the raw stick values, so stick motion is visible even at
+0%. While the rover reports E-STOP, drive speed is forced back to **0%**
+and any attempted increase is undone. The default is always 0%; there is
+no environment override.
 
 Keyboard settings follow the selected module mode: Life Detection mode uses
 the life keys, Arm mode uses the arm bindings derived from

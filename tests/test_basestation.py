@@ -18,6 +18,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import basestation.gamepads as gamepads_module
 from basestation.app import (AXIS_LY, AXIS_RY, HEARTBEAT_PERIOD,
                              RELEASE_BURST_FRAMES, BaseStation, StreamGate,
                              arm_wire_state, default_lockout_state,
@@ -208,6 +209,105 @@ def test_reverse_mode_swaps_sticks_on_the_wire():
     swapped = xbox_wire_values(state, reverse=True)
     assert swapped["AXIS_LY"] == 50 and swapped["AXIS_RY"] == 150
     assert xbox_wire_values(state, reverse=False) is state
+
+
+def test_raw_sticks_show_movement_at_zero_drive_speed():
+    pads = make_gamepads()
+    assert pads.drive_speed == 0
+    pads.handle_event(XBOX, "ABS_Y", 32767)
+    # The wire state is still neutral because drive speed is 0...
+    assert pads.states[XBOX]["AXIS_LY"] == 100
+    # ...but the raw readout proves the stick is being read.
+    assert pads.raw_sticks()["AXIS_LY"] == pytest.approx(1.0)
+
+
+def test_axis_raw_unsigned_mode_normalizes_0_to_255(monkeypatch):
+    monkeypatch.setenv("XBEE_JOYSTICK_RAW_MODE", "unsigned")
+    pads = make_gamepads()
+    pads.drive_speed = 100
+
+    pads.handle_event(XBOX, "ABS_Y", 255)
+    assert pads.states[XBOX]["AXIS_LY"] == 200
+    pads.handle_event(XBOX, "ABS_Y", 128)
+    assert pads.states[XBOX]["AXIS_LY"] == 100
+    pads.handle_event(XBOX, "ABS_Y", 0)
+    assert pads.states[XBOX]["AXIS_LY"] == 0
+
+
+def test_drive_speed_default_is_always_zero(monkeypatch):
+    monkeypatch.setenv("XBEE_DRIVE_SPEED_DEFAULT", "25")
+    assert make_gamepads().drive_speed == 0
+
+
+def _press_both_triggers(pads):
+    pads.handle_event(XBOX, "ABS_Z", 200)
+    pads.handle_event(XBOX, "ABS_RZ", 200)
+    pads.handle_event(XBOX, "ABS_Z", 0)
+    pads.handle_event(XBOX, "ABS_RZ", 0)
+
+
+def test_triple_both_trigger_press_rearms_estop(monkeypatch):
+    calls = []
+    pads = make_gamepads(on_estop_reset=lambda: calls.append("reset"))
+    clock = [0.0]
+
+    monkeypatch.setattr(gamepads_module.time, "monotonic", lambda: clock[0])
+    _press_both_triggers(pads)
+    clock[0] = 0.5
+    _press_both_triggers(pads)
+    assert calls == []
+
+    clock[0] = 1.0
+    _press_both_triggers(pads)
+    assert calls == ["reset"]
+
+
+def test_both_trigger_presses_outside_window_do_not_rearm(monkeypatch):
+    calls = []
+    pads = make_gamepads(on_estop_reset=lambda: calls.append("reset"))
+    clock = [0.0]
+
+    monkeypatch.setattr(gamepads_module.time, "monotonic", lambda: clock[0])
+    for stamp in (0.0, 1.0, 2.5):
+        clock[0] = stamp
+        _press_both_triggers(pads)
+
+    assert calls == []
+
+
+def test_operator_pulse_reports_press_then_release():
+    keyboard = Keyboard()
+    keyboard.pulse_operator("enter")
+
+    assert keyboard.get_operator_state()["enter"] == JUST_PRESSED
+    assert keyboard.get_operator_state()["enter"] == JUST_RELEASED
+    assert keyboard.get_operator_state()["enter"] == NOT_PRESSED
+
+
+def test_rover_estop_resets_drive_speed_to_zero():
+    pads = make_gamepads()
+    pads.set_drive_speed(75)
+    station = object.__new__(BaseStation)
+    station.gamepads = pads
+    station.telemetry = {}
+    station._telemetry_lock = threading.Lock()
+    station._estop_drive_reset_logged = False
+
+    BaseStation._store_telemetry(station, {"rover_estop": True})
+    assert pads.drive_speed == 0
+    assert pads.states[XBOX]["AXIS_LY"] == 100
+
+    # While the rover stays E-stopped, any attempt to raise speed is undone
+    # by the next telemetry packet.
+    pads.set_drive_speed(50)
+    BaseStation._store_telemetry(station, {"battery": 1})
+    assert pads.drive_speed == 0
+
+    # Once the latch clears, the operator can raise speed again.
+    BaseStation._store_telemetry(station, {"rover_estop": False})
+    pads.set_drive_speed(50)
+    BaseStation._store_telemetry(station, {"rover_estop": False})
+    assert pads.drive_speed == 50
 
 
 # ----------------------------------------------------------------------

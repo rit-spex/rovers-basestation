@@ -445,7 +445,8 @@ class Display:
             lines.append(f"{info['name']}:")
             state = states.get(info["type"], {})
             if info.get("type") == CONSTANTS.XBOX.NAME:
-                lines.extend(self._xbox_table(state))
+                lines.extend(self._xbox_table(
+                    state, snap.get("raw_sticks"), snap.get("drive_speed")))
             else:
                 for signal, value in state.items():
                     lines.append(f"    {signal}: {value}")
@@ -470,19 +471,29 @@ class Display:
         return "\n".join(lines) if lines else "No input devices connected\n"
 
     @staticmethod
-    def _xbox_table(state: dict) -> list[str]:
+    def _xbox_table(state: dict, raw_sticks=None,
+                    drive_speed=None) -> list[str]:
         """Bordered Xbox readout: stick axes then Left/Right button pairs."""
         left_stick, right_stick = XBOX_STICK_SIGNALS
         rows = [
             ("Sticks", state.get(left_stick, "-"),
              state.get(right_stick, "-")),
         ]
+        if raw_sticks is not None:
+            rows.append((
+                "Raw",
+                f"{raw_sticks.get(left_stick, 0.0):+.2f}",
+                f"{raw_sticks.get(right_stick, 0.0):+.2f}",
+            ))
         rows.extend(
             (label, "X" if state.get(left) else "-",
              "X" if state.get(right) else "-")
             for label, left, right in XBOX_TABLE_ROWS
         )
-        return text_table(("Axis", "Left", "Right"), rows)
+        lines = text_table(("Axis", "Left", "Right"), rows)
+        if drive_speed == 0:
+            lines.append("    Drive speed 0%: hold START + D-pad right")
+        return lines
 
     @staticmethod
     def _spacemouse_table(state: dict) -> list[str]:
