@@ -234,6 +234,7 @@ is reachable it falls back to the headless display automatically.
 |-------|--------|
 | Xbox left/right stick (Y) | drive |
 | Xbox LT / RT | trigger buttons |
+| triple-click both Xbox triggers within 2 s | re-arm the rover after a heartbeat E-STOP (same as Enter) |
 | hold START + Xbox LB / RB | autonomous state -1 / +1 |
 | hold SELECT + D-pad up/down | reverse mode on/off |
 | hold START + D-pad left/right | decrease/increase drive speed by 25% |
@@ -253,7 +254,8 @@ is reachable it falls back to the headless display automatically.
 | SpaceMouse | 6DOF arm control |
 
 Drive speed starts at **0%**, so the sticks stay neutral until you hold
-START + D-pad right to raise it.
+START + D-pad right to raise it. The Xbox readout shows the unscaled stick
+positions, so stick motion is visible even at 0%.
 
 Keyboard settings follow the selected module mode: Life Detection mode uses
 the life keys, Arm mode uses the arm bindings derived from
@@ -263,6 +265,7 @@ link as per-action press states (0 = idle, 1 = just pressed, 2 = held,
 3 = just released), not as a key bitmask, so the rover only reacts to
 "just pressed". Enter is a global operator key: it is sent on the `operator` message
 regardless of the selected mode and clears a heartbeat E-STOP on the rover.
+Triple-clicking both Xbox triggers within 2 seconds sends the same Enter pulse.
 The rover only accepts it while heartbeats are live, so press Enter again
 after the link recovers. A hardware/Teensy E-STOP is not cleared by Enter.
 

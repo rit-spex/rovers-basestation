@@ -20,6 +20,7 @@ it can be handed straight to the encoder.
 import logging
 import os
 import threading
+import time
 from math import floor
 
 from basestation.protocol import CONSTANTS, MSG, MessageEncoder, env_flag
@@ -67,6 +68,9 @@ XBOX_TRIGGERS = {
 DPAD_CODES = ("ABS_HAT0X", "ABS_HAT0Y", "BTN_DPAD_UP", "BTN_DPAD_DOWN",
               "BTN_DPAD_LEFT", "BTN_DPAD_RIGHT")
 
+TRIGGER_LT = CONSTANTS.XBOX.TRIGGER.AXIS_LT_STR
+TRIGGER_RT = CONSTANTS.XBOX.TRIGGER.AXIS_RT_STR
+
 NEUTRAL = CONSTANTS.XBOX.JOYSTICK.NEUTRAL_INT
 AXIS_MIN = CONSTANTS.XBOX.JOYSTICK.MIN_VALUE
 AXIS_MAX = CONSTANTS.XBOX.JOYSTICK.MAX_VALUE
@@ -80,6 +84,11 @@ TRIGGER_PRESS_RAW = float(os.environ.get("XBEE_TRIGGER_THRESHOLD", "0.05")) * 25
 # Start stationary even though the shared protocol default is 25%; the
 # operator must deliberately dial the drive speed up.
 DRIVE_SPEED_DEFAULT = 0
+
+# Press both triggers together this many times inside the window to pulse
+# the operator Enter signal, which clears a latched rover E-STOP.
+ESTOP_RESET_TRIGGER_CLICKS = 3
+ESTOP_RESET_TRIGGER_WINDOW_SEC = 2.0
 
 _ENCODER = MessageEncoder()
 
@@ -121,6 +130,10 @@ class Gamepads:
         self._lock = threading.Lock()
         self.states = {XBOX: _defaults(MSG.XBOX_ID), N64: _defaults(MSG.N64_ID)}
         self._stick_values = {signal: 0.0 for signal in XBOX_STICKS.values()}
+        self._trigger_down = {TRIGGER_LT: False, TRIGGER_RT: False}
+        self._both_trigger_down = False
+        self._both_trigger_clicks = []
+        self._estop_reset_pending = False
         self.devices = {}  # device key -> {"name": str, "type": str}
         self.drive_speed = DRIVE_SPEED_DEFAULT
         self.reverse_mode = False
@@ -153,6 +166,26 @@ class Gamepads:
         with self._lock:
             states = {name: dict(values) for name, values in self.states.items()}
             return states, dict(self.devices)
+
+    def raw_sticks(self) -> dict:
+        """Current stick positions before drive-speed scaling.
+
+        The wire sticks stay neutral at 0% drive speed, so the local readout
+        uses these full-scale values instead.
+        """
+        with self._lock:
+            return {
+                signal: max(AXIS_MIN, min(AXIS_MAX,
+                                         floor(value * 100 + NEUTRAL)))
+                for signal, value in self._stick_values.items()
+            }
+
+    def take_estop_reset(self) -> bool:
+        """Consume a pending trigger-triple-click E-STOP re-arm request."""
+        with self._lock:
+            pending = self._estop_reset_pending
+            self._estop_reset_pending = False
+        return pending
 
     def stop(self):
         self._stop.set()
@@ -226,8 +259,7 @@ class Gamepads:
         if code in DPAD_CODES:
             self._handle_dpad(ctype, code, int(state))
         elif code in XBOX_TRIGGERS and ctype == XBOX:
-            with self._lock:
-                self.states[XBOX][XBOX_TRIGGERS[code]] = state > TRIGGER_PRESS_RAW
+            self._handle_trigger(XBOX_TRIGGERS[code], state)
         elif code in XBOX_STICKS and ctype == XBOX:
             self._handle_stick(XBOX_STICKS[code], state)
         elif code.startswith("BTN"):
@@ -304,6 +336,29 @@ class Gamepads:
                 self.reverse_mode = bool(up)
                 log.info("Reverse mode %s", "on" if self.reverse_mode else "off")
             self._recalc_sticks_locked()
+
+    def _handle_trigger(self, signal, raw):
+        pressed = raw > TRIGGER_PRESS_RAW
+        reset = False
+        with self._lock:
+            self.states[XBOX][signal] = pressed
+            self._trigger_down[signal] = pressed
+            both_down = all(self._trigger_down.values())
+            # Count one click each time both triggers go down together.
+            if both_down and not self._both_trigger_down:
+                now = time.monotonic()
+                self._both_trigger_clicks.append(now)
+                self._both_trigger_clicks = [
+                    seen for seen in self._both_trigger_clicks
+                    if now - seen <= ESTOP_RESET_TRIGGER_WINDOW_SEC
+                ]
+                if len(self._both_trigger_clicks) >= ESTOP_RESET_TRIGGER_CLICKS:
+                    self._both_trigger_clicks.clear()
+                    self._estop_reset_pending = True
+                    reset = True
+            self._both_trigger_down = both_down
+        if reset:
+            log.warning("Both triggers triple-clicked - re-arming rover E-STOP")
 
     def _handle_stick(self, signal, raw):
         if self._unsigned_sticks:

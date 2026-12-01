@@ -429,15 +429,25 @@ class BaseStation:
 
         # Global operator keys (Enter).  These are independent of the
         # selected module mode and specifically re-arm the rover after a
-        # latched heartbeat E-STOP.
+        # latched heartbeat E-STOP.  Triple-clicking both trigger buttons on
+        # the Xbox counts as an Enter pulse.
         operator_state = self.keyboard.get_operator_state()
+        if self.gamepads.take_estop_reset():
+            operator_state = dict(operator_state)
+            operator_state["enter"] = JUST_PRESSED
         self._send_stream(
             "operator", MSG.OPERATOR_ID, operator_state,
             any(value != NOT_PRESSED for value in operator_state.values()))
 
+        # The sticks on the wire are scaled by drive speed, so at 0% they
+        # never leave neutral.  Show the unscaled positions in the GUI.
+        display_states = {name: dict(values)
+                          for name, values in states.items()}
+        display_states[XBOX].update(self.gamepads.raw_sticks())
+
         snapshot = {
             "devices": devices,
-            "states": states,
+            "states": display_states,
             # None tells the GUI to hide the SpaceMouse readout while the
             # device is unplugged; the wire state above is still sent so the
             # release burst can stop the rover.

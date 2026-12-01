@@ -254,6 +254,61 @@ def test_drive_speed_recalc_held_stick():
     assert pads.states[XBOX]["AXIS_LY"] == 125
 
 
+# ----------------------------------------------------------------------
+# Trigger E-STOP re-arm
+# ----------------------------------------------------------------------
+
+def _click_both_triggers(pads):
+    pads.handle_event(XBOX, "ABS_Z", 255)
+    pads.handle_event(XBOX, "ABS_RZ", 255)
+    pads.handle_event(XBOX, "ABS_Z", 0)
+    pads.handle_event(XBOX, "ABS_RZ", 0)
+
+
+def test_both_triggers_triple_click_requests_estop_reset():
+    pads = make_gamepads()
+    for _ in range(3):
+        _click_both_triggers(pads)
+    assert pads.take_estop_reset() is True
+    assert pads.take_estop_reset() is False
+
+
+def test_trigger_clicks_outside_window_do_not_reset():
+    pads = make_gamepads()
+    pads._both_trigger_clicks = [time.monotonic() - 5.0]
+    for _ in range(2):
+        _click_both_triggers(pads)
+    assert pads.take_estop_reset() is False
+
+
+def test_triple_trigger_sends_operator_enter():
+    pads = make_gamepads()
+    link, sent = capture_link()
+    station = make_station(pads, link)
+    for _ in range(3):
+        _click_both_triggers(pads)
+    station.cycle()
+    frames = frames_for(sent, MSG.OPERATOR_ID)
+    assert frames
+    assert ENCODER.decode_data(frames[-1])[0] == {"enter": JUST_PRESSED}
+    link.close()
+
+
+def test_display_sticks_track_input_at_zero_drive_speed():
+    pads = make_gamepads()
+    link, sent = capture_link()
+    station = make_station(pads, link)
+
+    pads.handle_event(XBOX, "ABS_Y", 32767)
+    snap = station.cycle()
+
+    assert snap["states"][XBOX][AXIS_LY] == 200
+    # The rover still receives neutral, so 0% drive speed wins on the wire.
+    wire = ENCODER.decode_data(frames_for(sent, MSG.XBOX_ID)[-1])[0]
+    assert wire[AXIS_LY] == 0.0
+    link.close()
+
+
 def test_auto_state_bumpers_clamp():
     pads = make_gamepads()
     pads.handle_event(XBOX, "BTN_START", 1)
