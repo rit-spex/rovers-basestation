@@ -22,22 +22,40 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from basestation.spacemouse_lcd import (LCD_HEIGHT, LCD_WIDTH,  # noqa: E402
-                                        SpacePilotLCD, find_library,
-                                        render_lines)
+                                        SpacePilotLCD, detected_hid_ids,
+                                        find_library, render_lines,
+                                        spacepilot_connected)
 
 READY_LINES = ["SPACE PILOT", "", "LCD READY",
                f"{LCD_WIDTH}x{LCD_HEIGHT}"]
 
+THREECONNEXION_VENDORS = (0x046D, 0x256F)
+
 
 def show_probe(lcd: SpacePilotLCD) -> int:
+    ids = sorted(hid for hid in detected_hid_ids()
+                 if hid[0] in THREECONNEXION_VENDORS)
+    print("devices : " + (", ".join(f"{v:04x}:{p:04x}" for v, p in ids)
+                          or "no 3Dconnexion device"), flush=True)
+    print(f"spacepilot: {'yes' if spacepilot_connected() else 'no'}",
+          flush=True)
+    if not spacepilot_connected():
+        if ids:
+            print("hint    : 3dxdisp only drives the SpacePilot "
+                  "(046d:c625); this model has a different or no LCD",
+                  file=sys.stderr)
+        else:
+            print("hint    : connect the SpacePilot (046d:c625)",
+                  file=sys.stderr)
+        return 1
     path = find_library(lcd.library_path)
     print(f"library : {path or 'NOT FOUND'}")
     if path is None:
         print("hint    : run tools/setup_spacemouse_lcd.sh", file=sys.stderr)
         return 1
     if not lcd.ensure_open():
-        print("hint    : check lsusb and the udev rule, then replug the "
-              "device", file=sys.stderr)
+        print("hint    : check the udev rule, then replug the device",
+              file=sys.stderr)
         return 1
     lcd.show(render_lines(READY_LINES))
     print("status  : OK - test frame written")

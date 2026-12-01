@@ -164,6 +164,21 @@ def test_spacepilot_detection_reads_hidraw_sysfs(tmp_path, monkeypatch):
     (device / "uevent").write_text(
         "HID_ID=0003:0000046D:0000C625\nHID_NAME=3Dconnexion SpacePilot\n")
     monkeypatch.setattr(spacemouse_lcd, "_HIDRAW_SYSFS", str(tmp_path))
+    monkeypatch.setattr(spacemouse_lcd, "_USB_SYSFS",
+                        str(tmp_path / "no-usb"))
+    assert spacemouse_lcd.spacepilot_connected()
+
+
+def test_spacepilot_detection_falls_back_to_usb_sysfs(tmp_path, monkeypatch):
+    """Some kernels expose the device on USB without a hidraw uevent."""
+    usb = tmp_path / "usb"
+    device = usb / "1-1"
+    device.mkdir(parents=True)
+    (device / "idVendor").write_text("046d\n")
+    (device / "idProduct").write_text("c625\n")
+    monkeypatch.setattr(spacemouse_lcd, "_HIDRAW_SYSFS",
+                        str(tmp_path / "no-hidraw"))
+    monkeypatch.setattr(spacemouse_lcd, "_USB_SYSFS", str(usb))
     assert spacemouse_lcd.spacepilot_connected()
 
 
@@ -173,10 +188,16 @@ def test_spacepilot_detection_ignores_other_devices(tmp_path, monkeypatch):
         "hidraw1": ("HID_ID=0003:0000256F:0000C63A\n"
                     "HID_NAME=3Dconnexion SpaceMouse Wireless BT\n"),
     }.items():
-        device = tmp_path / name / "device"
+        device = tmp_path / "hidraw" / name / "device"
         device.mkdir(parents=True)
         (device / "uevent").write_text(uevent)
-    monkeypatch.setattr(spacemouse_lcd, "_HIDRAW_SYSFS", str(tmp_path))
+    usb = tmp_path / "usb" / "1-2"
+    usb.mkdir(parents=True)
+    (usb / "idVendor").write_text("256f\n")
+    (usb / "idProduct").write_text("c63a\n")
+    monkeypatch.setattr(spacemouse_lcd, "_HIDRAW_SYSFS",
+                        str(tmp_path / "hidraw"))
+    monkeypatch.setattr(spacemouse_lcd, "_USB_SYSFS", str(tmp_path / "usb"))
     assert not spacemouse_lcd.spacepilot_connected()
 
 

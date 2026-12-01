@@ -46,6 +46,7 @@ TELEMETRY_TIMEOUT_SECONDS = 2.5
 # asked to open one, so check the USB id first.
 SPACEPILOT_IDS = frozenset({(0x046D, 0xC625)})
 _HIDRAW_SYSFS = "/sys/class/hidraw"
+_USB_SYSFS = "/sys/bus/usb/devices"
 
 
 def find_library(explicit: str | None = None) -> str | None:
@@ -56,12 +57,21 @@ def find_library(explicit: str | None = None) -> str | None:
     return ctypes.util.find_library("3dxdisp")
 
 
-def spacepilot_connected() -> bool:
-    """True when a SpacePilot (the model with the LCD) is attached."""
+def _read_hex(path):
+    try:
+        with open(path) as fh:
+            return int(fh.read().strip(), 16)
+    except (OSError, ValueError):
+        return None
+
+
+def detected_hid_ids() -> set[tuple[int, int]]:
+    """Every (vendor, product) id visible through hidraw or USB sysfs."""
+    ids = set()
     try:
         names = os.listdir(_HIDRAW_SYSFS)
     except OSError:
-        return False
+        names = []
     for name in names:
         if not name.startswith("hidraw"):
             continue
@@ -77,12 +87,29 @@ def spacepilot_connected() -> bool:
         if len(parts) != 3:
             continue
         try:
-            ident = (int(parts[1], 16), int(parts[2], 16))
+            ids.add((int(parts[1], 16), int(parts[2], 16)))
         except ValueError:
             continue
-        if ident in SPACEPILOT_IDS:
-            return True
-    return False
+    try:
+        entries = os.listdir(_USB_SYSFS)
+    except OSError:
+        entries = []
+    for entry in entries:
+        base = os.path.join(_USB_SYSFS, entry)
+        vendor = _read_hex(os.path.join(base, "idVendor"))
+        product = _read_hex(os.path.join(base, "idProduct"))
+        if vendor is not None and product is not None:
+            ids.add((vendor, product))
+    return ids
+
+
+def spacepilot_connected() -> bool:
+    """True when a SpacePilot (the model with the LCD) is attached.
+
+    Some kernels expose the device on the USB bus but do not give us a
+    readable hidraw uevent, so both sources are consulted.
+    """
+    return bool(detected_hid_ids() & SPACEPILOT_IDS)
 
 
 def _require_pillow():
@@ -418,7 +445,7 @@ class SpacePilotLCD:
             if not self._device_present():
                 if not self._absent_logged:
                     log.info("No SpacePilot LCD detected (USB 046d:c625); "
-                             "this device has no display")
+                             "the LCD stays off")
                     self._absent_logged = True
                 return False
             if not self.load():
