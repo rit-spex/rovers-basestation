@@ -36,6 +36,17 @@ def test_bundle_can_use_the_real_spacemouse():
     assert not isinstance(sim.spacemouse, SimSpaceMouse)
 
 
+def test_sim_gamepads_exposes_the_estop_and_raw_stick_api():
+    pads = SimGamepads()
+    assert pads.take_estop_reset() is False
+
+    pads.set_stick("AXIS_LY", 1.0)
+    pads.set_drive_speed(0)
+    assert pads.raw_sticks()["AXIS_LY"] == 1.0
+    # Drive speed 0 keeps the wire signal neutral.
+    assert pads.states["xbox"]["AXIS_LY"] == 100
+
+
 class _FakeKeyButton:
     def __init__(self):
         self.bindings = {}

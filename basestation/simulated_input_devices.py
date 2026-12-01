@@ -106,6 +106,15 @@ class SimGamepads:
                 states[N64] = _defaults(MSG.N64_ID)
             return states, devices
 
+    def raw_sticks(self) -> dict:
+        """Stick values before drive-speed scaling (Gamepads API)."""
+        with self._lock:
+            return dict(self._stick_values)
+
+    def take_estop_reset(self) -> bool:
+        """Simulated controllers have no trigger triple-click re-arm."""
+        return False
+
     def set_n64_enabled(self, enabled):
         with self._lock:
             self.n64_enabled = bool(enabled)
