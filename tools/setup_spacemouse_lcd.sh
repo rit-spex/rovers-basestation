@@ -45,12 +45,17 @@ if [ "$SKIP_APT" -eq 0 ]; then
     $SUDO apt-get install -y git build-essential libudev-dev
 fi
 
-step "Installing the 046d:c625 udev rule"
+step "Installing udev rules"
 printf '%s\n' \
     'KERNEL=="hidraw[0-9]*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c625", MODE="0666"' \
     | $SUDO tee /etc/udev/rules.d/3dxdisp.rules >/dev/null
+# The same reader is used for every 3Dconnexion model, so install the
+# repository's general rule as well.  Without it a SpaceMouse Wireless
+# opens as root-only hidraw and the axes stay zero.
+$SUDO install -m 644 "$REPO_ROOT/tools/spacemouse.rules" \
+    /etc/udev/rules.d/99-spacemouse.rules
 $SUDO udevadm control --reload-rules
-$SUDO udevadm trigger --subsystem-match=hidraw
+$SUDO udevadm trigger --subsystem-match=hidraw --subsystem-match=usb
 
 if [ ! -d "$SRC_DIR/.git" ]; then
     step "Cloning 3dxdisp into $SRC_DIR"
@@ -86,7 +91,10 @@ if ! "$PYTHON" -c "import PIL" 2>/dev/null; then
 fi
 
 if command -v lsusb >/dev/null 2>&1 && ! lsusb | grep -qi '046d:c625'; then
-    echo "warning: SpacePilot (046d:c625) not found - plug it in" >&2
+    echo "note: no SpacePilot (046d:c625) detected."
+    echo "      The LCD only exists on the SpacePilot; a SpaceMouse Wireless"
+    echo "      BT or SpaceNavigator has no display, so the basestation will"
+    echo "      log that the LCD is unavailable and keep running normally." >&2
 fi
 
 echo

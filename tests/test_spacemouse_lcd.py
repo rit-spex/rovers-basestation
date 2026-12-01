@@ -13,6 +13,7 @@ import pytest
 pytest.importorskip("PIL")
 from PIL import Image  # noqa: E402
 
+from basestation import spacemouse_lcd  # noqa: E402
 from basestation.spacemouse_lcd import (FRAME_BYTES, LCD_HEIGHT,  # noqa: E402
                                         LCD_WIDTH, SpacePilotLCD,
                                         encode_frame, render_splash,
@@ -136,10 +137,47 @@ class FakeLibrary:
 
 
 def driver_with_fake_library():
-    lcd = SpacePilotLCD(library="/nonexistent/lib3dxdisp.so")
+    lcd = SpacePilotLCD(library="/nonexistent/lib3dxdisp.so",
+                        device_present=lambda: True)
     fake = FakeLibrary()
     lcd._lib = fake
     return lcd, fake
+
+
+def test_displayless_spacemouse_skips_the_lcd_driver(caplog):
+    """A SpaceMouse Wireless BT must not call the SpacePilot-only driver."""
+    lcd = SpacePilotLCD(library="/nonexistent/lib3dxdisp.so",
+                        device_present=lambda: False)
+    fake = FakeLibrary()
+    lcd._lib = fake
+    with caplog.at_level("INFO", logger=spacemouse_lcd.__name__):
+        assert not lcd.show(blank_image())
+        assert not lcd.show(blank_image())
+    assert ("open",) not in fake.calls
+    assert sum("No SpacePilot LCD" in rec.message
+               for rec in caplog.records) == 1
+
+
+def test_spacepilot_detection_reads_hidraw_sysfs(tmp_path, monkeypatch):
+    device = tmp_path / "hidraw3" / "device"
+    device.mkdir(parents=True)
+    (device / "uevent").write_text(
+        "HID_ID=0003:0000046D:0000C625\nHID_NAME=3Dconnexion SpacePilot\n")
+    monkeypatch.setattr(spacemouse_lcd, "_HIDRAW_SYSFS", str(tmp_path))
+    assert spacemouse_lcd.spacepilot_connected()
+
+
+def test_spacepilot_detection_ignores_other_devices(tmp_path, monkeypatch):
+    for name, uevent in {
+        "hidraw0": "HID_ID=0003:000080EE:00000021\n",
+        "hidraw1": ("HID_ID=0003:0000256F:0000C63A\n"
+                    "HID_NAME=3Dconnexion SpaceMouse Wireless BT\n"),
+    }.items():
+        device = tmp_path / name / "device"
+        device.mkdir(parents=True)
+        (device / "uevent").write_text(uevent)
+    monkeypatch.setattr(spacemouse_lcd, "_HIDRAW_SYSFS", str(tmp_path))
+    assert not spacemouse_lcd.spacepilot_connected()
 
 
 def test_show_opens_blits_and_updates():

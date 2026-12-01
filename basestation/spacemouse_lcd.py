@@ -40,6 +40,13 @@ SPLASH_TEXT = "RIT SPEX Rovers"
 # Keep in sync with gui.TELEMETRY_TIMEOUT.
 TELEMETRY_TIMEOUT_SECONDS = 2.5
 
+# Only the SpacePilot has the 240x64 LCD.  SpaceMouse Wireless, SpaceMouse
+# Pro, SpaceNavigator, and friends are displayless; lib3dxdisp prints a
+# scary "tdx_open: failed to open space pilot hid device" line if it is
+# asked to open one, so check the USB id first.
+SPACEPILOT_IDS = frozenset({(0x046D, 0xC625)})
+_HIDRAW_SYSFS = "/sys/class/hidraw"
+
 
 def find_library(explicit: str | None = None) -> str | None:
     """Locate lib3dxdisp, preferring an explicit path or /usr/local."""
@@ -47,6 +54,35 @@ def find_library(explicit: str | None = None) -> str | None:
         if path and os.path.exists(path):
             return path
     return ctypes.util.find_library("3dxdisp")
+
+
+def spacepilot_connected() -> bool:
+    """True when a SpacePilot (the model with the LCD) is attached."""
+    try:
+        names = os.listdir(_HIDRAW_SYSFS)
+    except OSError:
+        return False
+    for name in names:
+        if not name.startswith("hidraw"):
+            continue
+        uevent = os.path.join(_HIDRAW_SYSFS, name, "device", "uevent")
+        try:
+            with open(uevent) as fh:
+                fields = dict(
+                    line.split("=", 1) for line in fh.read().splitlines()
+                    if "=" in line)
+        except OSError:
+            continue
+        parts = fields.get("HID_ID", "").split(":")
+        if len(parts) != 3:
+            continue
+        try:
+            ident = (int(parts[1], 16), int(parts[2], 16))
+        except ValueError:
+            continue
+        if ident in SPACEPILOT_IDS:
+            return True
+    return False
 
 
 def _require_pillow():
@@ -326,10 +362,13 @@ class SpacePilotLCD:
     double-free, and this wrapper refuses to reopen after close.
     """
 
-    def __init__(self, library: str | None = None):
+    def __init__(self, library: str | None = None,
+                 device_present=None):
         self._lock = threading.Lock()
         self._lib = None
         self._library_path = library
+        self._device_present = device_present or spacepilot_connected
+        self._absent_logged = False
         self._open = False
         self._disabled = False
 
@@ -374,12 +413,21 @@ class SpacePilotLCD:
                 return True
             if self._disabled:
                 return False
+            # Do this before loading the library: a plain SpaceMouse has no
+            # LCD, so neither a missing library nor a udev rule matters.
+            if not self._device_present():
+                if not self._absent_logged:
+                    log.info("No SpacePilot LCD detected (USB 046d:c625); "
+                             "this device has no display")
+                    self._absent_logged = True
+                return False
             if not self.load():
                 self._disabled = True
                 return False
             if self._lib.tdx_open() != 0:
-                log.warning("SpacePilot LCD unavailable - is the device "
-                            "connected and the udev rule installed?")
+                log.warning("SpacePilot LCD found but could not be opened; "
+                            "check the hidraw permissions/udev rule "
+                            "(see tools/setup_spacemouse_lcd.sh)")
                 self._disabled = True
                 return False
             self._open = True

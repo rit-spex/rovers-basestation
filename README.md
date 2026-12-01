@@ -103,16 +103,20 @@ python -m basestation --sim-inputs --real-spacemouse
 ### SpacePilot LCD
 
 The SpacePilot's 240x64 monochrome LCD is driven through the optional
-[jtsiomb/3dxdisp](https://github.com/jtsiomb/3dxdisp) library. Prepare the
-Pi once:
+[jtsiomb/3dxdisp](https://github.com/jtsiomb/3dxdisp) library. Only the
+SpacePilot (USB `046d:c625`) has an LCD; SpaceMouse Wireless, SpaceMouse
+Pro, and SpaceNavigator models are displayless, so the basestation logs
+that the LCD is unavailable and keeps running normally. Prepare the Pi
+once:
 
 ```bash
 ./tools/setup_spacemouse_lcd.sh
 ```
 
 That script installs the build dependencies, writes
-`/etc/udev/rules.d/3dxdisp.rules` for USB ID `046d:c625`, compiles
-`lib3dxdisp.so` (upstream only builds a static archive), and runs
+`/etc/udev/rules.d/3dxdisp.rules` for USB ID `046d:c625`, installs
+`tools/spacemouse.rules` as `/etc/udev/rules.d/99-spacemouse.rules`,
+compiles `lib3dxdisp.so` (upstream only builds a static archive), and runs
 `ldconfig`. Pillow comes from `requirements.txt`. Then:
 
 ```bash
