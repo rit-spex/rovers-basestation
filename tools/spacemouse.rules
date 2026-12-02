@@ -1,0 +1,16 @@
+# 3Dconnexion SpaceMouse / SpacePilot access for the basestation.
+#
+# Install with:
+#   sudo cp tools/spacemouse.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=usb
+#
+# Without this the HID reader cannot open the device and all axes stay zero.
+
+# hidraw nodes (used by the direct reader fallback and pyhidapi).
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="256f", MODE="0666"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c625", MODE="0666"
+
+# USB device nodes (used by cython-hidapi's libusb backend).
+SUBSYSTEM=="usb", ATTR{idVendor}=="256f", MODE="0666"
+SUBSYSTEM=="usb", ATTR{idVendor}=="046d", ATTR{idProduct}=="c625", MODE="0666"
