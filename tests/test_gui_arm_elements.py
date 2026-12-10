@@ -175,6 +175,34 @@ def test_arm_panel_groups_follow_requested_order():
     assert "Position" not in text
 
 
+def test_arm_panel_shows_typing_calibration_and_cobot_modes():
+    widget = FakeText()
+    panel = ArmPanel(widget)
+
+    panel.draw(live_telemetry(), {})
+    assert chip_tag(widget, "[C] Cobot") == ("option_off",)
+    assert chip_tag(widget, "[T] Typing") == ("option_off",)
+    assert chip_tag(widget, "[Q] Calib.") == ("option_off",)
+    text = widget.text()
+    assert "Modes" not in text
+    assert text.index("Actions") < text.index("[C] Cobot")
+
+    # The rover carries these as control-source flag bits, not key presses,
+    # so the chips stay lit while the mode owns the arm.
+    panel.draw(live_telemetry(arm_flags=1 << 9), {})
+    assert chip_tag(widget, "[C] Cobot") == ("option_on",)
+    assert chip_tag(widget, "[T] Typing") == ("option_off",)
+    assert chip_tag(widget, "[Q] Calib.") == ("option_off",)
+
+    panel.draw(live_telemetry(arm_flags=1 << 10), {})
+    assert chip_tag(widget, "[T] Typing") == ("option_on",)
+    assert chip_tag(widget, "[C] Cobot") == ("option_off",)
+
+    panel.draw(live_telemetry(arm_flags=1 << 11), {})
+    assert chip_tag(widget, "[Q] Calib.") == ("option_on",)
+    assert chip_tag(widget, "[T] Typing") == ("option_off",)
+
+
 def test_arm_panel_reads_out_zenith_as_an_action():
     widget = FakeText()
     panel = ArmPanel(widget)

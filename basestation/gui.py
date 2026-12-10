@@ -564,6 +564,12 @@ class Display:
     def _set_module_view(self, view):
         if self._module_view == view:
             return
+        if view != "arm":
+            # Drop the arm panel's local toggle latches so returning to Arm
+            # resynchronizes from live telemetry instead of stale edges.
+            panel = getattr(self, "arm_panel", None)
+            if panel is not None:
+                panel.reset()
         self._module_view = view
         if self.simulation and self._view_dropdown is not None:
             self._view_var.set(MODULE_LABELS[view])

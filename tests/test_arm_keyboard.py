@@ -54,7 +54,39 @@ def test_arm_states_zero_outside_arm_mode():
     assert _state(kb, "flip") == JUST_PRESSED
 
     kb.set_mode("life")
+    # The held action gets one explicit key-up so the rover cannot keep a
+    # hold-to-run action latched after the mode change.
+    state = kb.get_arm_state()
+    assert state[ARM_STATE_SIGNALS["flip"]] == JUST_RELEASED
     assert set(kb.get_arm_state().values()) == {NOT_PRESSED}
+
+
+def test_mode_change_releases_held_actions():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.press_arm("flip")
+    assert _state(kb, "flip") == JUST_PRESSED
+
+    kb.set_mode("life")
+
+    state = kb.get_arm_state()
+    assert state[ARM_STATE_SIGNALS["flip"]] == JUST_RELEASED
+    assert set(kb.get_arm_state().values()) == {NOT_PRESSED}
+
+
+def test_focus_out_releases_held_arm_keys_and_jogs():
+    kb = _keyboard()
+    kb.set_mode("arm")
+    kb.press_arm("flip")
+    assert _state(kb, "flip") == JUST_PRESSED
+    assert _state(kb, "flip") == HELD
+    kb.press_jog("rz", 1)
+
+    kb._on_tk_focus_out(None)
+
+    assert not kb.arm_pressed()["flip"]
+    assert kb.jog_axes() == {}
+    assert _state(kb, "flip") == JUST_RELEASED
 
 
 def test_signal_names_are_topic_safe():
@@ -186,12 +218,29 @@ def test_planar_and_target_lock_bindings():
     assert ARM_KEY_MAP["KEY_Z"] == "zenith"
     assert TK_ARM_KEY_MAP["z"] == "zenith"
     assert "KEY_X" not in ARM_KEY_MAP
-    assert "KEY_Q" not in ARM_KEY_MAP
     assert Keyboard.key_for_arm("toggle_planar") == "p"
     assert Keyboard.key_for_arm("toggle_position_lock") == "i"
     assert Keyboard.key_for_arm("toggle_orientation_lock") == "o"
     assert Keyboard.key_for_arm("zenith") == "z"
     assert Keyboard.key_for_arm("position_drive") == "?"
+
+
+def test_c_toggles_cobot_mode():
+    assert ARM_KEY_MAP["KEY_C"] == "cobot"
+    assert TK_ARM_KEY_MAP["c"] == "cobot"
+    assert Keyboard.key_for_arm("cobot") == "c"
+
+
+def test_t_toggles_typing_mode():
+    assert ARM_KEY_MAP["KEY_T"] == "typing"
+    assert TK_ARM_KEY_MAP["t"] == "typing"
+    assert Keyboard.key_for_arm("typing") == "t"
+
+
+def test_q_toggles_calibration_mode():
+    assert ARM_KEY_MAP["KEY_Q"] == "calibration"
+    assert TK_ARM_KEY_MAP["q"] == "calibration"
+    assert Keyboard.key_for_arm("calibration") == "q"
 
 
 def test_solenoid_uses_the_s_key():

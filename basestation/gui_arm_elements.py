@@ -31,6 +31,9 @@ ARM_FLAG_NAMES = (
     (5, "PosLock"),
     (6, "OriLock"),
     (7, "Zenith"),
+    (9, "Cobot"),
+    (10, "Typing"),
+    (11, "Calibration"),
 )
 ARM_MODE_SHORT = {
     0: "PNP",
@@ -61,6 +64,9 @@ ARM_OPTION_KEYS = {
     "GRIP": "-",
     "SOL": "S",
     "HOMING": "S+1-5",
+    "COBOT": "C",
+    "TYPING": "T",
+    "CALIBRATION": "Q",
     "ERROR": "",
 }
 ARM_JOINT_SHORT = ("B", "S", "E", "WB", "WT")
@@ -92,7 +98,7 @@ ARM_MOVING_WINDOW_SECONDS = 0.25
 # Characters before the "|" divider in the two-column option rows.  The
 # lock rows set the visual width; every group uses the same value so the
 # dividers line up.
-OPTION_COLUMN_WIDTH = 14
+OPTION_COLUMN_WIDTH = 16
 
 # Arm encoder telemetry travels as centi-degrees in an INT_16.
 ARM_ANGLE_KEYS = {
@@ -373,6 +379,10 @@ class ArmPanel:
                 (ARM_OPTION_KEYS["ZENITH"], "Zenith",
                  flag_on("ZENITH") or changing("zenith")),
                 (ARM_OPTION_KEYS["SOL"], "Solenoid", solenoid_active),
+                (ARM_OPTION_KEYS["COBOT"], "Cobot", flag_on("COBOT")),
+                (ARM_OPTION_KEYS["TYPING"], "Typing", flag_on("TYPING")),
+                (ARM_OPTION_KEYS["CALIBRATION"], "Calib.",
+                 flag_on("CALIBRATION")),
             )),
         )
         for title, rows in groups:
@@ -396,7 +406,7 @@ class ArmPanel:
         for start in range(0, len(rows), 2):
             pair = rows[start:start + 2]
             for column, (key, label, on) in enumerate(pair):
-                chip = f"[{key}] {label}"
+                chip = f"[{key}] {label}" if key else f"  {label}"
                 # Pad inside the tag so the color fills the whole column.
                 cell = chip.ljust(OPTION_COLUMN_WIDTH)
                 widget.insert(

@@ -26,6 +26,8 @@ def test_single_report_carries_all_six_axes():
 
 
 def test_axis_signs_are_applied_before_filtering():
+    # The basestation owns the single set of sign changes: every translation
+    # except x and every rotation except rx is flipped.
     assert spacemouse._AXIS_SIGNS == {
         "x": 1, "y": -1, "z": -1, "rx": 1, "ry": -1, "rz": -1,
     }

@@ -565,6 +565,7 @@ class SimulatorWindow:
                 text="Blue keys send arm commands. "
                      "F flip, H home, V PnP, P planar, "
                      "G guide, I pos lock, O ori lock, L locks all joints, "
+                     "C cobot, T typing, Q calibrate, "
                      "R rest (future), S solenoid, Z zenith. Shift+1-5 homes "
                      "one joint; 1-5 toggles its lock. Hold Left/Right to "
                      "jog the base, PgUp/PgDn for the elbow; Up/Down drive "

@@ -120,6 +120,9 @@ ARM_WIRE_ACTIONS = (
     # Appended in protocol.yaml order.
     "rest",
     "zenith",
+    "cobot",
+    "typing",
+    "calibration",
 )
 # Basestation-only pseudo-actions.  They still use the same press-state
 # machine for keys/display, but are never encoded into arm_state.
@@ -143,6 +146,12 @@ ARM_KEY_MAP = {
     "KEY_S": "solenoid_strike",
     # Straight-up test pose, matching the rover's Z key.
     "KEY_Z": "zenith",
+    # Toggle compliant manual guidance (co-bot).
+    "KEY_C": "cobot",
+    # Toggle automatic keyboard typing.
+    "KEY_T": "typing",
+    # Start/stop the gravity-model calibration sequence.
+    "KEY_Q": "calibration",
     # Placeholder for the future Rest mode; the rover decides what to do.
     "KEY_R": "rest",
     "KEY_UP": "gripper_up",
@@ -252,6 +261,10 @@ class Keyboard:
         self._arm_pending = set()
         self._arm_state = dict.fromkeys(ARM_ACTIONS, NOT_PRESSED)
         self._arm_release_at = {}  # action -> monotonic time release was seen
+        # Actions held down when the mode changes.  They are reported as
+        # JUST_RELEASED on the next arm snapshot even though arm mode has
+        # already been left, so a hold-to-run action cannot stay latched.
+        self._arm_exit_releases = set()
         # Global operator keys are tracked separately so a mode change never
         # drops an in-flight re-arm press.
         self._operator_state = dict.fromkeys(OPERATOR_SIGNALS, NOT_PRESSED)
@@ -266,6 +279,7 @@ class Keyboard:
         self._spacepilot_buttons = 0
         self._present = False       # a physical keyboard is enumerated
         self._tk_active = False     # the GUI fallback has produced input
+        self._keyboard_device = None  # held evdev reader, not the global manager
         self._stop = threading.Event()
         self._release_debounce = RELEASE_DEBOUNCE_SECONDS
         # Hold-to-mute sources: Esc is live from the evdev reader and the
@@ -318,7 +332,16 @@ class Keyboard:
         with self._lock:
             if mode == self._mode:
                 return
+            if self._mode == "arm":
+                # Preserve held actions so the next snapshot can send their
+                # key-ups even though the arm key map is no longer active.
+                # A press still pending was never sent, so it needs no
+                # matching release.
+                self._arm_exit_releases.update(
+                    action for action in self._arm_down
+                    if action not in self._arm_pending)
             self._mode = mode
+            self._release_all_held_locked()
             self._reset_life_locked()
             self._reset_arm_locked()
             # Keep a held SpacePilot Shift across a mode change.
@@ -352,6 +375,18 @@ class Keyboard:
         """
         with self._lock:
             self._commit_arm_releases()
+            if self._arm_exit_releases:
+                state = dict.fromkeys(
+                    ARM_STATE_SIGNALS.values(), NOT_PRESSED)
+                for action in self._arm_exit_releases:
+                    signal = ARM_STATE_SIGNALS.get(action)
+                    if signal is not None:
+                        state[signal] = JUST_RELEASED
+                self._arm_exit_releases.clear()
+                if include_local:
+                    state.update(
+                        dict.fromkeys(ARM_LOCAL_ACTIONS, NOT_PRESSED))
+                return state
             if self._mode != "arm":
                 self._arm_pending.clear()
                 self._arm_state = dict.fromkeys(ARM_ACTIONS, NOT_PRESSED)
@@ -537,6 +572,46 @@ class Keyboard:
         self._arm_state = dict.fromkeys(ARM_ACTIONS, NOT_PRESSED)
         self._jog_axes.clear()
 
+    def _release_all_held_locked(self):
+        """Queue releases for every held key before the input source is lost.
+
+        A focus change, device unplug, or mode change can swallow a key-up.
+        Reporting the releases keeps the rover from holding an action on a
+        key the operator no longer has down.
+        """
+        for action in list(self._arm_down):
+            if action in self._arm_pending:
+                # The press never reached the rover, so there is no edge to
+                # release.  Drop it instead of sending a lone key-up.
+                self._arm_pending.discard(action)
+                self._arm_down.discard(action)
+                self._arm_state[action] = NOT_PRESSED
+                self._arm_release_at.pop(action, None)
+            else:
+                self._arm_key_release(action)
+        for signal, down in list(self._life_down.items()):
+            if not down:
+                continue
+            if self._life_state[signal] == JUST_PRESSED:
+                self._life_state[signal] = NOT_PRESSED
+                self._life_down[signal] = False
+                self._life_pending_release.pop(signal, None)
+            else:
+                self._release_life(signal)
+        for signal, down in list(self._operator_down.items()):
+            if not down:
+                continue
+            if signal in self._operator_pending:
+                self._operator_pending.discard(signal)
+                self._operator_state[signal] = NOT_PRESSED
+                self._operator_release_at.pop(signal, None)
+            else:
+                self._release_operator(signal)
+            self._operator_armed[signal] = False
+            self._operator_clicks[signal].clear()
+        self._jog_axes.clear()
+        self._shift_down = False
+
     def _commit_life_releases(self):
         now = time.monotonic()
         for signal, seen_at in list(self._life_pending_release.items()):
@@ -666,11 +741,40 @@ class Keyboard:
     # Input sources
     # ------------------------------------------------------------------
 
+    def _open_keyboard(self):
+        """Return a dedicated keyboard device, or None when absent."""
+        try:
+            manager = inputs.DeviceManager()
+            keyboards = manager.keyboards
+        except Exception:
+            return None
+        return keyboards[0] if keyboards else None
+
     def _read_loop(self):
+        """Read one held keyboard device so manager rescans cannot drop keys.
+
+        The gamepad and presence monitors rebuild ``inputs.devices`` for
+        hotplug detection.  ``inputs.get_key()`` looks the keyboard up in
+        that shared manager on every call, so a manager swap can land between
+        a press and its release and lose the key-up.  Holding the device
+        object here keeps the event stream continuous.
+        """
         while not self._stop.is_set():
+            device = self._keyboard_device
+            if device is None:
+                device = self._open_keyboard()
+                self._keyboard_device = device
+                if device is None:
+                    self._stop.wait(0.5)
+                    continue
             try:
-                events = inputs.get_key()  # blocks until key events arrive
+                events = device.read()  # blocks until key events arrive
             except Exception:
+                # The device went away mid-read.  Drop every held key so a
+                # missing key-up cannot leave an action latched.
+                with self._lock:
+                    self._release_all_held_locked()
+                self._keyboard_device = None
                 self._stop.wait(0.5)
                 continue
             for event in events or ():
@@ -749,6 +853,11 @@ class Keyboard:
             with self._lock:
                 was_present = self._present
                 self._present = present
+                if was_present != present:
+                    # Force the reader to re-acquire (or drop) its device.
+                    self._keyboard_device = None
+                    if not present:
+                        self._release_all_held_locked()
             if was_present and not present:
                 log.info("Keyboard disconnected")
                 if self._on_disconnect is not None:
@@ -764,10 +873,11 @@ class Keyboard:
         briefly rather than quitting the app).
         """
         try:
-            # inputs.devices is refreshed by the gamepad monitor so rebuild
-            # here too so this works even with gamepads disabled
-            inputs.devices = inputs.DeviceManager()
-            return bool(inputs.devices.keyboards)
+            # Use a private manager for the presence probe.  Reassigning the
+            # shared ``inputs.devices`` here used to race the reader's
+            # blocking read and drop key-up events.
+            manager = inputs.DeviceManager()
+            return bool(manager.keyboards)
         except Exception:
             return None
 
@@ -829,6 +939,10 @@ class Keyboard:
     def _on_tk_focus_out(self, _event):
         with self._lock:
             self._set_comms_mute("tk", False)
+            # Tk delivers no key-up after focus moves to another widget or
+            # window.  Release everything it was holding instead of leaving
+            # a rover action or jog latched.
+            self._release_all_held_locked()
 
     @staticmethod
     def _tk_arm_action(event):

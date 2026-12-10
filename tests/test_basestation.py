@@ -82,7 +82,7 @@ def test_spacemouse_and_keyboard_encode():
     arm["flip"] = 1
     assert ENCODER.encode_data(arm, MSG.ARM_STATE_ID).hex(" ") == (
         "08 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 "
-        "00 00 00 00")
+        "00 00 00 00 00 00 00")
 
 
 def test_spacemouse_detection_ignores_other_logitech_and_gamepad_devices():

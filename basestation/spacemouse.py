@@ -19,8 +19,9 @@ open the same device.
 
 Sign conventions are owned here: raw HID values are multiplied by
 ``_AXIS_SIGNS`` before the noise filter, so everything downstream (GUI,
-LCD, and the protocol link) sees logical axes. The rover arm teleop uses
-identity signs to avoid a second inversion.
+LCD, and the protocol link) sees logical axes. This is the single sign
+table for the whole system; rovers-ros consumes these values as-is and
+must not apply a second inversion.
 """
 
 import logging
@@ -40,9 +41,11 @@ _REPORT_ROTATION = 0x02     # rx, ry, rz on models that split reports
 _REPORT_BUTTONS = 0x03      # 16-bit or 24-bit button bitmask
 
 _AXES = ("x", "y", "z", "rx", "ry", "rz")
-# Per-axis device orientation.  This is the sign table the rover arm teleop
-# used to apply; the basestation owns it now so every consumer sees the same
-# logical axes.
+# Per-axis device orientation: the single sign table for the whole system.
+# The device reports every translation except x (tx) and every rotation
+# except rx mirrored, so flip y, z, ry, and rz here.  Keep this as the only
+# place that changes signs; rovers-ros consumes the resulting logical axes
+# as-is and must not apply another inversion.
 _AXIS_SIGNS = {
     "x": 1,
     "y": -1,
