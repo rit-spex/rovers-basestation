@@ -19,22 +19,37 @@ import logging
 import threading
 import time
 
-from basestation.keyboard import Keyboard
+from basestation.gui_arm_elements import (ARM_ANGLE_KEYS, ArmPanel,
+                                          arm_keyboard_lines,
+                                          keyboard_key_lines, text_table)
+from basestation.keyboard import HELD, JUST_PRESSED, Keyboard
 from basestation.protocol import CONSTANTS, MessageEncoder, env_flag
 
 log = logging.getLogger(__name__)
 
 try:
     import tkinter as tk
+    from tkinter import font as tkfont
     from tkinter import ttk
 except ImportError:
     tk = None
+    tkfont = None
 
-WINDOW_SIZE = "800x560"
+WINDOW_SIZE = "800x640"
+REFRESH_PERIOD_MS = 50
 SIDEBAR_WIDTH = 200
 INDICATOR_SIZE = 25
+# Status indicators are nudged left of the sidebar edge.
+STATUS_INDICATOR_RIGHT_PAD = 10
 RED, GREEN, BLUE, GRAY = "#a51d2d", "#26a269", "#1c71d8", "#333"
+YELLOW = "#e5a50a"
 TELEMETRY_TIMEOUT = 2.5 # should never be less than 1.5
+
+# Rover Status row text.  The indicator colour is derived with the same
+# values so the label and box can never disagree.
+STATUS_NOT_CONNECTED = "Not Connected"
+STATUS_ESTOPPED = "E-Stopped"
+STATUS_READY = "Ready"
 
 # Which telemetry signals each module view shows, from the protocol itself
 _MESSAGES = MessageEncoder().get_messages().values()
@@ -44,19 +59,76 @@ MODULE_SIGNALS = {
     "arm": _SIGNALS["arm_encoders"],
     "auto": _SIGNALS["drive_imu"],
 }
-MODULE_LABELS = {"nothing": "Nothing", "life": "Life Detection",
-                 "auto": "Autonomous", "arm": "Arm"}
+MODULE_LABELS = {"nothing": "None", "arm": "Arm",
+                 "life": "Life Detection", "auto": "Autonomous"}
 
-KEY_STATE_LABELS = {0: "-", 1: "PRESS", 2: "HOLD", 3: "REL"}
+# Xbox button pairs shown as Left/Right columns in the devices panel.
+XBOX_TABLE_ROWS = (
+    ("A/B", CONSTANTS.XBOX.BUTTON.A_STR, CONSTANTS.XBOX.BUTTON.B_STR),
+    ("X/Y", CONSTANTS.XBOX.BUTTON.X_STR, CONSTANTS.XBOX.BUTTON.Y_STR),
+    ("Bumpers", CONSTANTS.XBOX.BUTTON.LEFT_BUMPER_STR,
+     CONSTANTS.XBOX.BUTTON.RIGHT_BUMPER_STR),
+    ("Triggers", CONSTANTS.XBOX.TRIGGER.AXIS_LT_STR,
+     CONSTANTS.XBOX.TRIGGER.AXIS_RT_STR),
+)
+XBOX_STICK_SIGNALS = (CONSTANTS.XBOX.JOYSTICK.AXIS_LY_STR,
+                      CONSTANTS.XBOX.JOYSTICK.AXIS_RY_STR)
 
 
-def create_display(simulation: bool = False):
+def telemetry_stale(telemetry: dict, now: float) -> bool:
+    """True only after rover telemetry has arrived and then gone quiet.
+
+    No telemetry yet is not stale: the Basestation tab must keep showing the
+    local inputs and link status while waiting for the rover's first packet.
+    """
+    received_at = telemetry.get("_received_at")
+    if not isinstance(received_at, (int, float)):
+        return False
+    return now - received_at >= TELEMETRY_TIMEOUT
+
+
+def rover_status_style(telemetry: dict) -> tuple[str, str]:
+    """Return the Rover Status label and indicator colour.
+
+    Not Connected (red) covers both "no packet yet" and stale telemetry.
+    E-Stopped (yellow) is a live rover reporting its E-STOP latch.  Ready
+    (green) is a live rover with the E-STOP clear.
+    """
+    if "rover_estop" not in telemetry:
+        return STATUS_NOT_CONNECTED, RED
+    if telemetry["rover_estop"]:
+        return STATUS_ESTOPPED, YELLOW
+    return STATUS_READY, GREEN
+
+
+def _auto_mode_labels():
+    """Auto-state value -> sidebar label.
+
+    Newer protocol revisions drop the mode names, so fall back to the
+    numeric range when the protocol only publishes min/max.
+    """
+    states = CONSTANTS.AUTO_STATE
+    names = getattr(states, "NAME_BY_VALUE", None)
+    if names:
+        return {value: name.removeprefix("auto_").capitalize()
+                for value, name in names.items()}
+    return {value: str(value) for value in range(states.MIN, states.MAX + 1)}
+
+
+def _font_one_point_smaller(widget):
+    """Return the widget's font descriptor, one point smaller."""
+    font = tkfont.Font(root=widget, font=widget.cget("font"))
+    return (font.actual("family"), font.actual("size") - 1,
+            font.actual("weight"))
+
+
+def create_display(simulation: bool = False, with_sim_inputs: bool = False):
     """The tkinter display, or the headless one when GUI is unavailable."""
     if env_flag("XBEE_NO_GUI") or tk is None:
         log.info("Using headless display")
         return HeadlessDisplay()
     try:
-        return Display(simulation)
+        return Display(simulation, with_sim_inputs=with_sim_inputs)
     except Exception as exc:
         log.warning("GUI unavailable (%s) - using headless display", exc)
         return HeadlessDisplay()
@@ -81,17 +153,21 @@ class HeadlessDisplay:
 class Display:
     """Tkinter GUI: mode/status sidebar, input devices, module telemetry."""
 
-    def __init__(self, simulation: bool):
+    def __init__(self, simulation: bool, with_sim_inputs: bool = False):
         self.simulation = simulation
+        self.with_sim_inputs = with_sim_inputs
         self._drive_speeds = range(CONSTANTS.DRIVE_SPEED.MIN,
                                    CONSTANTS.DRIVE_SPEED.MAX + 1,
                                    CONSTANTS.DRIVE_SPEED.INCREMENT)
-        self._auto_modes = CONSTANTS.AUTO_STATE.NAME_BY_VALUE
+        self._auto_modes = _auto_mode_labels()
         self._lock = threading.Lock()
         self._snapshot = {}
         self._started_at = time.time()
         self._module_view = "nothing"
         self._view_override = None  # dropdown selection in simulation mode
+        self._view_dropdown = None
+        self._mode_listeners = []
+        self.sim_inputs_frame = None
 
         self.root = tk.Tk()
         self.root.title("SPEX Rover Basestation Control")
@@ -107,7 +183,14 @@ class Display:
             self._snapshot = snapshot
 
     def run(self, should_quit):
-        self.root.after(100, self._refresh)
+        def _check_quit():
+            if should_quit():
+                self.root.quit()
+            else:
+                self.root.after(REFRESH_PERIOD_MS, _check_quit)
+
+        self.root.after(REFRESH_PERIOD_MS, _check_quit)
+        self.root.after(REFRESH_PERIOD_MS, self._refresh)
         self.root.mainloop()
 
     def quit(self):
@@ -121,10 +204,21 @@ class Display:
     # ------------------------------------------------------------------
 
     def _build_ui(self):
-        main = ttk.Frame(self.root, padding=8)
-        main.grid(row=0, column=0, sticky="nsew")
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
+
+        notebook = ttk.Notebook(self.root)
+        notebook.grid(row=0, column=0, sticky="nsew")
+        self.notebook = notebook
+
+        main_tab = ttk.Frame(notebook)
+        notebook.add(main_tab, text="Basestation")
+        if self.with_sim_inputs:
+            self.sim_inputs_frame = ttk.Frame(notebook)
+            notebook.add(self.sim_inputs_frame, text="Sim Inputs")
+
+        main = ttk.Frame(main_tab, padding=8)
+        main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
         main.rowconfigure(1, weight=1)
 
@@ -146,11 +240,12 @@ class Display:
                  foreground="white", font=("Arial", 16, "bold"), pady=12,
                  ).grid(row=0, column=0, sticky="w", padx=16)
         self._view_var = tk.StringVar(value=MODULE_LABELS["nothing"])
-        dropdown = ttk.Combobox(banner, textvariable=self._view_var,
-                                values=list(MODULE_LABELS.values()),
-                                state="readonly", width=18)
-        dropdown.grid(row=0, column=1, padx=12)
-        dropdown.bind("<<ComboboxSelected>>", self._on_view_selected)
+        self._view_dropdown = ttk.Combobox(
+            banner, textvariable=self._view_var,
+            values=list(MODULE_LABELS.values()),
+            state="readonly", width=18)
+        self._view_dropdown.grid(row=0, column=1, padx=12)
+        self._view_dropdown.bind("<<ComboboxSelected>>", self._on_view_selected)
 
     def _build_sidebar(self, parent):
         sidebar = ttk.Frame(parent, padding=4, width=SIDEBAR_WIDTH)
@@ -164,12 +259,15 @@ class Display:
                                  ("Arm Toggle", False),
                                  ("Life Toggle", False), ("Reverse", False)):
             row = self._add_indicator(sidebar, row, name, with_label)
+        # Before the first telemetry packet there is no rover connection to
+        # report; show that explicitly instead of a bare red box.
+        self._indicator_labels["Rover Status"].config(
+            text=STATUS_NOT_CONNECTED)
 
         speeds = [(percent, f"{percent}%") for percent in self._drive_speeds]
         row, self.speed_boxes = self._add_bar(
             sidebar, row, "Drive Speed", speeds, INDICATOR_SIZE // 2)
-        modes = [(value, name.removeprefix("auto_").capitalize())
-                 for value, name in self._auto_modes.items()]
+        modes = list(self._auto_modes.items())
         row, self.mode_boxes = self._add_bar(
             sidebar, row, "Control Mode", modes, INDICATOR_SIZE)
 
@@ -187,7 +285,8 @@ class Display:
         box = tk.Frame(frame, width=INDICATOR_SIZE, height=INDICATOR_SIZE,
                        background=RED, highlightthickness=1,
                        highlightbackground=GRAY)
-        box.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        box.grid(row=0, column=1, sticky="e",
+                 padx=(8, STATUS_INDICATOR_RIGHT_PAD))
         box.grid_propagate(False)
         self._indicators[name] = box
         if with_label:
@@ -224,13 +323,20 @@ class Display:
     def _build_panels(self, parent):
         panels = ttk.Frame(parent)
         panels.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-        panels.columnconfigure(0, weight=2)
-        panels.columnconfigure(1, weight=4)
+        panels.columnconfigure(0, weight=3)
+        panels.columnconfigure(1, weight=3)
         panels.rowconfigure(0, weight=1)
 
         self.devices_text = self._text_panel(panels, "Input Devices", 0)
+        self.devices_text.configure(
+            font=_font_one_point_smaller(self.devices_text))
+        self.devices_text.tag_configure(
+            "device_title", foreground="#1c71d8")
         self.module_frame, self.module_text = self._text_panel(
             panels, "Module Info", 1, return_frame=True)
+        self.module_text.configure(
+            font=_font_one_point_smaller(self.module_text))
+        self.arm_panel = ArmPanel(self.module_text)
 
     def _text_panel(self, parent, title, column, return_frame=False):
         frame = ttk.LabelFrame(parent, text=title, padding=8)
@@ -243,6 +349,14 @@ class Display:
         text.configure(yscrollcommand=scroll.set)
         text.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
+        # Gentler wheel scrolling; Tk's default jumps five lines a notch.
+        for sequence, units in (("<Button-4>", -2), ("<Button-5>", 2)):
+            text.bind(sequence,
+                      lambda _event, u=units: self._scroll_text(text, u))
+        text.bind(
+            "<MouseWheel>",
+            lambda event: self._scroll_text(
+                text, -2 if event.delta > 0 else 2))
         return (frame, text) if return_frame else text
 
     # ------------------------------------------------------------------
@@ -254,33 +368,42 @@ class Display:
             snap = self._snapshot
         try:
             now = time.time()
-            received_at = snap.get("telemetry", {}).get("_received_at")
-            if received_at is None:
-                received_at = now if self.simulation else self._started_at
-            if now - received_at >= TELEMETRY_TIMEOUT:
+            telemetry = snap.get("telemetry", {})
+            if telemetry_stale(telemetry, now):
                 self._reset_display()
             elif snap:
                 self._draw_sidebar(snap)
-                self._set_text(self.devices_text, self._devices_content(snap))
-                self._draw_module_panel(snap.get("telemetry", {}))
+                self._set_devices_text(snap)
+                self._draw_module_panel(telemetry, snap)
         except Exception:
             log.exception("GUI refresh error")
-        self.root.after(100, self._refresh)
+        self.root.after(REFRESH_PERIOD_MS, self._refresh)
 
     def _reset_display(self):
+        """Clear the rover-derived status and module panels on stale data.
+
+        The input-device text box keeps its last content because it
+        describes local basestation state and is still useful when the
+        rover has gone quiet.
+        """
         for box in self._indicators.values():
             box.config(background=RED)
         for label in self._indicator_labels.values():
             label.config(text="")
+        text, color = rover_status_style({})
+        self._indicators["Rover Status"].config(background=color)
+        self._indicator_labels["Rover Status"].config(text=text)
         for boxes in (self.speed_boxes, self.mode_boxes):
             for box in boxes.values():
                 box.config(background=GRAY)
         self.comm_label.config(text="-")
         self.updates_label.config(text="Updates: 0")
         self.module_frame.config(text="Module Info")
+        self._set_text(self.module_text, "Waiting for rover telemetry...")
+        self.arm_panel.reset()
         self._module_view = "nothing"
         self._view_override = None
-        if self.simulation:
+        if self.simulation and getattr(self, "_view_dropdown", None) is not None:
             self._view_var.set(MODULE_LABELS["nothing"])
 
     def _draw_sidebar(self, snap):
@@ -301,11 +424,9 @@ class Display:
         self._set_indicator("Arm Toggle", telemetry.get("arm_enabled"))
         self._set_indicator("Life Toggle", telemetry.get("life_enabled"))
 
-        if "rover_estop" in telemetry:
-            estopped = bool(telemetry["rover_estop"])
-            self._set_indicator("Rover Status", not estopped)
-            self._indicator_labels["Rover Status"].config(
-                text="ESTOPPED" if estopped else "OK")
+        status_text, status_color = rover_status_style(telemetry)
+        self._indicators["Rover Status"].config(background=status_color)
+        self._indicator_labels["Rover Status"].config(text=status_text)
 
         mode = " (SIMULATION)" if snap.get("simulation") else ""
         self.comm_label.config(text=f"Connected{mode}")
@@ -314,56 +435,156 @@ class Display:
     def _set_indicator(self, name, on, on_color=GREEN):
         self._indicators[name].configure(background=on_color if on else RED)
 
+    def _set_devices_text(self, snap):
+        """Write the input-device panel, coloring each device title."""
+        content = self._devices_content(snap)
+        self._set_text(self.devices_text, content)
+        widget = self.devices_text
+        widget.tag_remove("device_title", "1.0", "end")
+        for index, line in enumerate(content.splitlines(), start=1):
+            if line.endswith(":") and not line.startswith(" "):
+                widget.tag_add("device_title", f"{index}.0", f"{index}.end")
+
     def _devices_content(self, snap):
         lines = []
         states = snap.get("states", {})
         for info in snap.get("devices", {}).values():
             lines.append(f"{info['name']}:")
-            for signal, value in states.get(info["type"], {}).items():
-                lines.append(f"    {signal}: {value}")
+            state = states.get(info["type"], {})
+            if info.get("type") == CONSTANTS.XBOX.NAME:
+                lines.extend(self._xbox_table(state, snap.get("raw_sticks")))
+            else:
+                for signal, value in state.items():
+                    lines.append(f"    {signal}: {value}")
             lines.append("")
         if snap.get("spacemouse") is not None:
             lines.append("SpaceMouse:")
-            lines += [f"    {axis}: {value}"
-                      for axis, value in snap["spacemouse"].items()]
+            lines.extend(self._spacemouse_table(snap["spacemouse"]))
             lines.append("")
-        if snap.get("keyboard") is not None:  # shown only while connected (#25)
-            lines.append("Keyboard (Life Detection):")
-            for signal, state in snap["keyboard"].items():
-                key = Keyboard.key_for(signal).upper()
-                lines.append(f"    [{key}] {signal}: {KEY_STATE_LABELS[state]}")
+        # The keyboard readout only lists keys currently in use; it never
+        # spells out what each key does.
+        if (self._module_view == "life"
+                and snap.get("keyboard") is not None):
+            keys = [Keyboard.key_for_life(signal)
+                    for signal, state in snap["keyboard"].items()
+                    if state in (JUST_PRESSED, HELD)]
+            lines.extend(keyboard_key_lines(keys))
+            lines.append("")
+        if (self._module_view == "arm"
+                and snap.get("arm_keyboard") is not None):
+            lines.extend(arm_keyboard_lines(snap["arm_keyboard"]))
             lines.append("")
         return "\n".join(lines) if lines else "No input devices connected\n"
 
-    def _draw_module_panel(self, telemetry):
+    @staticmethod
+    def _xbox_table(state: dict, raw_sticks=None) -> list[str]:
+        """Bordered Xbox readout: stick axes then Left/Right button pairs."""
+        left_stick, right_stick = XBOX_STICK_SIGNALS
+        rows = [
+            ("Signal", state.get(left_stick, "-"),
+             state.get(right_stick, "-")),
+        ]
+        if raw_sticks is not None:
+            rows.append((
+                "Sticks",
+                f"{raw_sticks.get(left_stick, 0.0):+.2f}",
+                f"{raw_sticks.get(right_stick, 0.0):+.2f}",
+            ))
+        rows.extend(
+            (label, "X" if state.get(left) else "-",
+             "X" if state.get(right) else "-")
+            for label, left, right in XBOX_TABLE_ROWS
+        )
+        return text_table(("Axis", "Left", "Right"), rows)
+
+    @staticmethod
+    def _spacemouse_table(state: dict) -> list[str]:
+        """Bordered SpaceMouse readout with axis rows and x/y/z columns."""
+        rows = (
+            ("Trans", state.get("x", 0), state.get("y", 0),
+             state.get("z", 0)),
+            ("Rot", state.get("rx", 0), state.get("ry", 0),
+             state.get("rz", 0)),
+        )
+        lines = text_table(("Axis", "X", "Y", "Z"), rows)
+        if "buttons" in state:
+            lines.append(f"    buttons: {state['buttons']}")
+        return lines
+
+    def _draw_module_panel(self, telemetry, snap=None):
         view = self._pick_module_view(telemetry)
-        label = MODULE_LABELS[view]
-        self.module_frame.config(text=f"{label} Module")
+        self.module_frame.config(text=f"{MODULE_LABELS[view]} Module")
         if view == "nothing":
-            self._set_text(self.module_text, "")
+            self._set_text(
+                self.module_text,
+                "" if telemetry else "Waiting for rover telemetry...")
             return
-        rows = [f"{key}: {value}" for key, value in telemetry.items()
+        if view == "arm":
+            self.arm_panel.draw(telemetry, snap)
+            return
+        rows = [f"{key}: {self._format_telemetry(key, value)}"
+                for key, value in telemetry.items()
                 if key in MODULE_SIGNALS[view]]
         body = "\n".join(rows) if rows else "Waiting for module data..."
-        header = f"{label} Data ({self._freshness(telemetry)}):"
+        header = f"{MODULE_LABELS[view]} Data ({self._freshness(telemetry)}):"
         self._set_text(self.module_text, f"{header}\n\n{body}\n")
+
+    @staticmethod
+    def _format_telemetry(key, value):
+        if key in ARM_ANGLE_KEYS:
+            try:
+                return f"{float(value) / 100.0:.1f} deg"
+            except (TypeError, ValueError):
+                return value
+        return value
 
     def _pick_module_view(self, telemetry):
         if self.simulation and self._view_override:
-            return self._view_override
-        # Follow whichever subsystem the rover reports as enabled
+            self._set_module_view(self._view_override)
+            return self._module_view
+        # Follow whichever subsystem the rover reports as enabled.
         for view, key in (("arm", "arm_enabled"), ("auto", "auto_enabled"),
                           ("life", "life_enabled")):
             if telemetry.get(key):
-                self._module_view = view
-                break
+                self._set_module_view(view)
+                return self._module_view
+        self._set_module_view("nothing")
         return self._module_view
+
+    def _set_module_view(self, view):
+        if self._module_view == view:
+            return
+        if view != "arm":
+            # Drop the arm panel's local toggle latches so returning to Arm
+            # resynchronizes from live telemetry instead of stale edges.
+            panel = getattr(self, "arm_panel", None)
+            if panel is not None:
+                panel.reset()
+        self._module_view = view
+        if self.simulation and self._view_dropdown is not None:
+            self._view_var.set(MODULE_LABELS[view])
+        for listener in tuple(self._mode_listeners):
+            try:
+                listener(view)
+            except Exception:
+                log.exception("Mode listener failed")
+
+    def set_mode_from_control(self, mode):
+        """Follow a mode change made outside this display (Gazebo/sim)."""
+        self._set_module_view(mode)
+
+    def add_mode_listener(self, listener):
+        if listener not in self._mode_listeners:
+            self._mode_listeners.append(listener)
+            listener(self._module_view)
 
     def _on_view_selected(self, _event):
         selected = self._view_var.get()
         self._view_override = next(
             (key for key, label in MODULE_LABELS.items() if label == selected),
             None)
+        if self._view_override:
+            self._set_module_view(self._view_override)
 
     @staticmethod
     def _freshness(telemetry):
@@ -380,9 +601,22 @@ class Display:
         if getattr(widget, "_last_content", None) == content:
             return
         widget._last_content = content
-        scroll = widget.yview()
+        # Track the top visible line, not the scroll fraction: the content
+        # height changes as telemetry values grow or wrap, and restoring a
+        # fraction lands on the wrong line (or clamps to the top).
+        top = widget.index("@0,0")
+        stick = widget.yview()[1] >= 0.999
         widget.config(state="normal")
         widget.delete("1.0", "end")
         widget.insert("end", content)
         widget.config(state="disabled")
-        widget.yview_moveto(scroll[0])
+        if stick:
+            widget.yview_moveto(1.0)
+        else:
+            widget.yview(top)
+
+    @staticmethod
+    def _scroll_text(widget, units):
+        """Gentler wheel scrolling for the read-only panels."""
+        widget.yview_scroll(units, "units")
+        return "break"
