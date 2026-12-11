@@ -78,6 +78,9 @@ ARM_JOINTS = (
     ("WstTst", "wrist_twist_position"),
     ("Gripper", "gripper_position"),
 )
+# Joints whose feedback the arm needs before it can move.  The gripper is
+# Teensy-side and may be absent without making the arm unready.
+ARM_MOTOR_KEYS = tuple(key for _, key in ARM_JOINTS[:5])
 
 # Options that toggle a rover mode.  They latch locally on the key edge so
 # the chip stays green after release; telemetry changes still resync it.
@@ -172,6 +175,34 @@ def arm_pose_lines(telemetry: dict) -> list[str]:
             ("R", "---", "---", "---"),
         ], indent="", min_width=1, compact_first=True)
     return _pose_table(*values)
+
+
+def arm_ready(telemetry: dict) -> bool:
+    """Best-effort arm readiness from the existing telemetry fields.
+
+    The rover's internal ``/ARM/READY`` topic also includes torque and
+    joint-feedback freshness, but neither is on the wire.  Enable state,
+    E-STOP, and joint presence cover the important failure modes (an arm
+    Teensy disconnect clears ``arm_enabled``) without changing the protocol.
+    """
+    if not telemetry.get("arm_enabled"):
+        return False
+    if telemetry.get("rover_estop"):
+        return False
+    return all(telemetry.get(key) is not None for key in ARM_MOTOR_KEYS)
+
+
+def arm_not_ready_reason(telemetry: dict) -> str:
+    """Human-readable reason the Arm panel is cleared."""
+    if not isinstance(telemetry.get("_received_at"), (int, float)):
+        return "Waiting for arm telemetry"
+    if telemetry.get("rover_estop"):
+        return "E-STOP active"
+    if not telemetry.get("arm_enabled"):
+        return "Arm disabled"
+    if any(telemetry.get(key) is None for key in ARM_MOTOR_KEYS):
+        return "Waiting for joint feedback"
+    return "Arm not ready"
 
 
 def teleop_active(snap) -> bool:
@@ -276,12 +307,15 @@ class ArmPanel:
     def draw(self, telemetry, snap=None):
         """Colored arm state + joint table in the Arm module panel."""
         snap = snap or {}
+        if not arm_ready(telemetry):
+            self._draw_not_ready(telemetry)
+            return
         mode = int(telemetry.get("arm_operation_mode", 0))
         flags = int(telemetry.get("arm_flags", 0))
         locked = int(telemetry.get("locked_joints", 0))
         angles = tuple(telemetry.get(key) for _, key in ARM_JOINTS)
         moving = self._moving_joints(telemetry, time.monotonic())
-        motor_keys = [key for _, key in ARM_JOINTS[:5]]
+        motor_keys = ARM_MOTOR_KEYS
         angles_live = all(telemetry.get(key) is not None
                           for key in motor_keys)
         arm_keys = snap.get("arm_keyboard") or {}
@@ -393,6 +427,28 @@ class ArmPanel:
         self._insert_footer(widget, telemetry, angles_live)
         self._insert_pose(widget, telemetry)
         self._restore_view(widget, top, stick)
+
+    def _draw_not_ready(self, telemetry):
+        """Replace stale arm data with a clear not-ready readout."""
+        reason = arm_not_ready_reason(telemetry)
+        received = telemetry.get("_received_at")
+        age_bucket = (int(max(0.0, time.time() - received))
+                      if isinstance(received, (int, float)) else None)
+        state_key = ("not_ready", reason, age_bucket)
+        if self._last_state == state_key:
+            return
+        # Drop local latches and angle caches so reconnecting starts clean.
+        self.reset()
+        self._last_state = state_key
+
+        widget = self.widget
+        widget.config(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("end", "ARM NOT READY\n", ("telemetry_missing",))
+        widget.insert("end", reason + "\n", ("off",))
+        widget.insert("end", "\n", ("off",))
+        widget.insert("end", last_packet_line(telemetry) + "\n", ("header",))
+        widget.config(state="disabled")
 
     @staticmethod
     def _insert_options(widget, title, rows):

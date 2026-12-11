@@ -65,6 +65,8 @@ def chip_tag(widget, chip):
 
 def live_telemetry(**extra):
     telemetry = {
+        "arm_enabled": True,
+        "rover_estop": False,
         "arm_base_position": 0,
         "shoulder_position": 0,
         "elbow_position": 0,
@@ -142,6 +144,54 @@ def test_arm_keyboard_legend_is_empty_when_no_keys_are_held():
 def _joint_line(text, number):
     return next(
         line for line in text.splitlines() if line.startswith(f"{number:>2} "))
+
+
+def test_arm_panel_clears_when_arm_is_disabled():
+    widget = FakeText()
+    panel = ArmPanel(widget)
+    panel.draw(live_telemetry(arm_enabled=False), {})
+
+    text = widget.text()
+    assert "ARM NOT READY" in text
+    assert "Arm disabled" in text
+    assert "Limits & Locks" not in text
+    assert "END EFFECTOR POSE" not in text
+
+
+def test_arm_panel_clears_while_estopped():
+    widget = FakeText()
+    panel = ArmPanel(widget)
+    panel.draw(live_telemetry(rover_estop=True), {})
+
+    text = widget.text()
+    assert "ARM NOT READY" in text
+    assert "E-STOP active" in text
+    assert "Base" not in text
+
+
+def test_arm_panel_clears_when_joint_feedback_is_missing():
+    widget = FakeText()
+    panel = ArmPanel(widget)
+    telemetry = live_telemetry()
+    telemetry.pop("elbow_position")
+    panel.draw(telemetry, {})
+
+    text = widget.text()
+    assert "ARM NOT READY" in text
+    assert "Waiting for joint feedback" in text
+    assert "END EFFECTOR POSE" not in text
+
+
+def test_arm_panel_redraws_after_readiness_returns():
+    widget = FakeText()
+    panel = ArmPanel(widget)
+    panel.draw(live_telemetry(arm_enabled=False), {})
+    assert "ARM NOT READY" in widget.text()
+
+    panel.draw(live_telemetry(), {})
+    text = widget.text()
+    assert "ARM NOT READY" not in text
+    assert "Limits & Locks" in text
 
 
 def test_arm_panel_reads_out_rest_action():

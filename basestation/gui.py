@@ -323,11 +323,13 @@ class Display:
     def _build_panels(self, parent):
         panels = ttk.Frame(parent)
         panels.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-        panels.columnconfigure(0, weight=2)
-        panels.columnconfigure(1, weight=4)
+        panels.columnconfigure(0, weight=3)
+        panels.columnconfigure(1, weight=3)
         panels.rowconfigure(0, weight=1)
 
         self.devices_text = self._text_panel(panels, "Input Devices", 0)
+        self.devices_text.configure(
+            font=_font_one_point_smaller(self.devices_text))
         self.devices_text.tag_configure(
             "device_title", foreground="#1c71d8")
         self.module_frame, self.module_text = self._text_panel(
@@ -399,21 +401,9 @@ class Display:
         self.module_frame.config(text="Module Info")
         self._set_text(self.module_text, "Waiting for rover telemetry...")
         self.arm_panel.reset()
-
-    def _reset_display(self):
-        for box in self._indicators.values():
-            box.config(background=RED)
-        for label in self._indicator_labels.values():
-            label.config(text="")
-        for boxes in (self.speed_boxes, self.mode_boxes):
-            for box in boxes.values():
-                box.config(background=GRAY)
-        self.comm_label.config(text="-")
-        self.updates_label.config(text="Updates: 0")
-        self.module_frame.config(text="Module Info")
         self._module_view = "nothing"
         self._view_override = None
-        if self.simulation:
+        if self.simulation and getattr(self, "_view_dropdown", None) is not None:
             self._view_var.set(MODULE_LABELS["nothing"])
 
     def _draw_sidebar(self, snap):
