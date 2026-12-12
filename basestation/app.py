@@ -201,7 +201,7 @@ class BaseStation:
         self._heartbeat_thread.start()
         self.mode = "nothing"
         self._gates = {name: StreamGate() for name in (
-            "xbox", "spacemouse", "keyboard", "arm_state", "operator",
+            "xbox", "spacemouse", "life_state", "arm_state", "operator",
             "auto_state")}
         self._last_auto_state = None
         self._default_lockout_sent = False
@@ -385,9 +385,9 @@ class BaseStation:
         # the basestation; inject their edges before the key snapshots.
         self.keyboard.set_spacepilot_buttons(
             spacemouse_state.get("buttons", 0))
-        # Nav jog keys (Left/Right, PageUp/PageDown) synthesize SpaceMouse
-        # axes.  The rover latches axes, so holding a key keeps the arm
-        # moving until release.
+        # Left/Right nav keys synthesize SpaceMouse axes.  The rover latches
+        # axes, so holding a key keeps the arm moving until release.
+        # PageUp/PageDown are reserved for cycling basestation pages.
         jog = self.keyboard.jog_axes()
         if jog:
             spacemouse_state = dict(spacemouse_state)
@@ -410,7 +410,7 @@ class BaseStation:
             wire_keyboard = self.keyboard.life_zero_state()
             self.keyboard.release_all_arm()
         self._send_stream(
-            "keyboard", MSG.KEYBOARD_ID, wire_keyboard,
+            "life_state", MSG.LIFE_STATE_ID, wire_keyboard,
             any(value != NOT_PRESSED for value in wire_keyboard.values()))
 
         # Arm actions travel as per-action states (0-3) rather than a key

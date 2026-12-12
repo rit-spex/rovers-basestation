@@ -151,7 +151,7 @@ state machine, so the buttons follow the active mode's bindings:
 | `3D Lock` (bit 19) | `L` (lock all joints in Arm mode) |
 
 In Arm mode `1`-`5` toggle joint locks, `Shift`+`1`-`5` home joints, and
-`3D Lock` locks all joints. In Life Detection mode `1`-`4` fire pumps 1-4.
+`3D Lock` locks all joints. In Life Detection mode `1`-`6` fire pumps 1-6.
 `Esc` mutes transmission in every mode, exactly like the keyboard Esc.
 Other buttons remain in the `buttons` value sent to the rover but have no
 local binding.
@@ -246,7 +246,8 @@ is reachable it falls back to the headless display automatically.
 | Xbox HOME or N64 START | quit (sends QUIT to the rover) |
 | hold Esc (keyboard or Sim Inputs keycap) | stop transmitting to the rover; release to resume |
 | keyboard Enter (triple-click within 1.5 s) | re-arm the rover after a heartbeat E-STOP (works in every mode) |
-| keyboard Q W S H E R 1-4 Z X C V B | life detection controls (Life Detection mode) |
+| keyboard Q/A F/G T/Y U/I E/D W/S H O/P K R/J L N/M B V Z/X/C F1 | life detection controls (Life Detection mode) |
+| keyboard 1-9, 0 | pumps 1-10 at 100% while held, 0% on release (Life Detection mode) |
 | keyboard F / H / V / P / G / I / O | arm flip / home / PnP / planar / guide / position lock / orientation lock (Arm mode) |
 | keyboard Z | zenith straight-up test pose (Arm mode) |
 | keyboard L | lock all joints; locks only, never unlocks (Arm mode) |
@@ -254,9 +255,49 @@ is reachable it falls back to the headless display automatically.
 | keyboard 1-5 | toggle joint lock 1-5 (Arm mode) |
 | keyboard Shift+1-5 | home joint 1-5 (Arm mode) |
 | keyboard Left / Right | jog the arm base (Arm mode) |
-| keyboard PageUp / PageDown | jog the arm elbow (Arm mode) |
 | keyboard Up / Down | drive the gripper (Arm mode) |
+| keyboard PageUp / PageDown | previous / next basestation page (every mode) |
 | SpaceMouse | 6DOF arm control |
+
+### Spectrometer page
+
+The **Spectrometer** tab plots the rover's downsampled spectrometer sweep
+and shows the three tallest interior local maxima. Peaks are ranked by
+their own height, not by absolute intensity, so a bright background does
+not hide smaller features. PageUp/PageDown cycle the notebook pages in
+every mode.
+
+The sweep arrives in the `spectrum` telemetry message. `start_nm` and
+`step_nm` define the wavelength axis, and `counts_0` through `counts_63`
+carry 0-255 intensity samples. The page shows a waiting message until the
+first complete sweep arrives.
+
+### Life Detection page
+
+The **Life Detection** tab splits the module controls into three columns:
+
+- **Left - Scoopers / Auger** - action key chips followed by one merged
+  ITEM/VALUE/UNITS table for scoop angles, auger/wiper values, and limit
+  switches.
+- **Middle - Reservoir / Pumps** - pump key chips, a compact eight-pump
+  output table, and a compact eight-temperature table.
+- **Right - Carousel / Environment** - carousel/heater/spectrometer key
+  chips followed by one merged ITEM/VALUE/UNITS table for carousel position,
+  environment sensors, and spectrometer state.
+
+Key chips are green while their key is held. The Basestation tab's Module
+Info panel points to this page instead of duplicating its tables.
+
+- **PUMPS** - full/zero output for DC pumps 1-8. Hold number keys `1`-`8`
+  to run a pump at 100%; release to drop it to 0%. Keys `9` and `0` run
+  the two stepper pumps.
+- **TEMPERATURES** - eight probes in a compact two-band table.
+- **ENVIRONMENT / SPECTROMETER** - humidity, ultrasonic distance, pump
+  duty, heater, halogen, faults, and the spectrometer result/peak.
+
+The `pump_bitmask` telemetry field is now 16 bits so it can report all ten
+pump outputs. `F1` selects the next spectrometer profile (moved off `0` so
+that `0` can run the second stepper).
 
 Drive speed starts at **0%**, so the sticks stay neutral until you hold
 START + D-pad right to raise it. The Xbox readout shows the scaled `Signal`
@@ -328,6 +369,8 @@ basestation/
   comms.py       XBee/UDP link, dedup, telemetry decode
   gui.py         tkinter GUI + headless fallback
   gui_arm_elements.py  Arm panel: joint table, pose, modes, errors
+  gui_life_elements.py Life page: scooper/carousel/pump/env tables + keys
+  gui_spectrometer.py  Spectrometer plot + top local-maximum readouts
   protocol.py    shared rovers-protocol import shim
 tools/           debug_gamepad.py, gps_reader.py, spacemouse_lcd.py,
                  setup_spacemouse_lcd.sh

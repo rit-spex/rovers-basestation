@@ -65,8 +65,6 @@ ARM_NUMBER_KEYS = {code.removeprefix("KEY_"): index
 ARM_JOG_LABELS = {
     "Left": ("rz", 1),
     "Right": ("rz", -1),
-    "PgUp": ("rx", 1),
-    "PgDn": ("rx", -1),
 }
 
 
@@ -550,7 +548,9 @@ class SimulatorWindow:
         if self._mode == "life":
             self._keyboard_hint.config(
                 text="Blue keys send life-detection commands; grey keys "
-                     "are visual placeholders.")
+                     "are visual placeholders. Hold 1-9 / 0 for pumps 1-10 "
+                     "at 100%; release for 0%. F1 selects the next "
+                     "spectrometer profile.")
             for label, signal in KEYBOARD_LABELS.items():
                 for button in self._key_buttons.get(label, ()):
                     self._enable_key_button(button)
@@ -568,8 +568,8 @@ class SimulatorWindow:
                      "C cobot, T typing, Q calibrate, "
                      "R rest (future), S solenoid, Z zenith. Shift+1-5 homes "
                      "one joint; 1-5 toggles its lock. Hold Left/Right to "
-                     "jog the base, PgUp/PgDn for the elbow; Up/Down drive "
-                     "the gripper.")
+                     "jog the base; Up/Down drive the gripper. "
+                     "PageUp/PageDown cycle the basestation pages.")
             for label, action in ARM_KEYBOARD_LABELS.items():
                 for button in self._key_buttons.get(label, ()):
                     self._enable_key_button(button)

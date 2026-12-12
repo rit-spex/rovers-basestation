@@ -166,9 +166,9 @@ def test_spacepilot_numbers_use_the_life_map_too():
     kb = _keyboard()
     kb.set_mode("life")
     kb.set_spacepilot_buttons(1 << 0)          # button 1 -> pump 1
-    assert kb.get_life_state()["pump_1"] == JUST_PRESSED
+    assert kb.get_life_state()["pump_1_run"] == JUST_PRESSED
     kb.set_spacepilot_buttons(0)
-    assert kb.get_life_state()["pump_1"] == JUST_RELEASED
+    assert kb.get_life_state()["pump_1_run"] == JUST_RELEASED
 
 
 def test_spacepilot_3d_lock_button_locks_all_joints():

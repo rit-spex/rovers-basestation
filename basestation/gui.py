@@ -204,6 +204,10 @@ class Display:
     # ------------------------------------------------------------------
 
     def _build_ui(self):
+        # Imported here so the headless display never needs tkinter.
+        from basestation.gui_life_elements import LifePage
+        from basestation.gui_spectrometer import SpectrometerPage
+
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
@@ -213,9 +217,22 @@ class Display:
 
         main_tab = ttk.Frame(notebook)
         notebook.add(main_tab, text="Basestation")
+        self.life_page = LifePage(notebook)
+        notebook.add(self.life_page.frame, text="Life Detection")
+        self._life_tab = str(self.life_page.frame)
+        self.spectrometer = SpectrometerPage(notebook)
+        notebook.add(self.spectrometer.frame, text="Spectrometer")
+        self._spectrometer_tab = str(self.spectrometer.frame)
         if self.with_sim_inputs:
             self.sim_inputs_frame = ttk.Frame(notebook)
             notebook.add(self.sim_inputs_frame, text="Sim Inputs")
+
+        # PageUp/PageDown are global: they cycle every basestation page,
+        # including from inside the input panels.  In Arm mode they no
+        # longer jog the elbow; the SpaceMouse and Left/Right still do.
+        self.root.bind_all("<Prior>", lambda _event: self._switch_page(-1))
+        self.root.bind_all("<Next>", lambda _event: self._switch_page(1))
+        notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         main = ttk.Frame(main_tab, padding=8)
         main.pack(fill="both", expand=True)
@@ -231,6 +248,23 @@ class Display:
         content.rowconfigure(0, weight=1)
         self._build_sidebar(content)
         self._build_panels(content)
+
+    def _switch_page(self, delta):
+        """Cycle notebook pages with PageUp (-1) / PageDown (+1)."""
+        tabs = self.notebook.tabs()
+        if not tabs:
+            return "break"
+        current = self.notebook.index(self.notebook.select())
+        self.notebook.select(tabs[(current + delta) % len(tabs)])
+        return "break"
+
+    def _on_tab_changed(self, _event):
+        selected = self.notebook.select()
+        if selected == self._life_tab:
+            self.life_page.refresh()
+        elif selected == self._spectrometer_tab:
+            # The canvas has its real size only after the tab is mapped.
+            self.spectrometer.frame.after_idle(self.spectrometer.refresh)
 
     def _build_sim_banner(self, parent):
         banner = tk.Frame(parent, background="#d22")
@@ -375,6 +409,8 @@ class Display:
                 self._draw_sidebar(snap)
                 self._set_devices_text(snap)
                 self._draw_module_panel(telemetry, snap)
+                self.life_page.update(snap)
+                self.spectrometer.update(telemetry)
         except Exception:
             log.exception("GUI refresh error")
         self.root.after(REFRESH_PERIOD_MS, self._refresh)
@@ -401,10 +437,20 @@ class Display:
         self.module_frame.config(text="Module Info")
         self._set_text(self.module_text, "Waiting for rover telemetry...")
         self.arm_panel.reset()
+        page = getattr(self, "life_page", None)
+        if page is not None:
+            page.clear()
+        page = getattr(self, "spectrometer", None)
+        if page is not None:
+            page.clear()
         self._module_view = "nothing"
-        self._view_override = None
+        if not self.simulation:
+            self._view_override = None
         if self.simulation and getattr(self, "_view_dropdown", None) is not None:
-            self._view_var.set(MODULE_LABELS["nothing"])
+            # Keep the operator's simulation selection across a telemetry
+            # gap or a Gazebo restart instead of snapping back to None.
+            self._view_var.set(
+                MODULE_LABELS[self._view_override or "nothing"])
 
     def _draw_sidebar(self, snap):
         telemetry = snap.get("telemetry", {})
@@ -522,6 +568,12 @@ class Display:
         if view == "arm":
             self.arm_panel.draw(telemetry, snap)
             return
+        if view == "life":
+            self._set_text(
+                self.module_text,
+                "Life Detection controls are on the "
+                "Life Detection page.\n")
+            return
         rows = [f"{key}: {self._format_telemetry(key, value)}"
                 for key, value in telemetry.items()
                 if key in MODULE_SIGNALS[view]]
@@ -548,6 +600,11 @@ class Display:
             if telemetry.get(key):
                 self._set_module_view(view)
                 return self._module_view
+        # An E-STOP clears the live enable levels while the module's own
+        # telemetry keeps streaming.  Keep the last module on screen so its
+        # data stays visible; the sidebar already shows the stopped state.
+        if telemetry.get("rover_estop") and self._module_view != "nothing":
+            return self._module_view
         self._set_module_view("nothing")
         return self._module_view
 

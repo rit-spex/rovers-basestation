@@ -146,27 +146,27 @@ def _joint_line(text, number):
         line for line in text.splitlines() if line.startswith(f"{number:>2} "))
 
 
-def test_arm_panel_clears_when_arm_is_disabled():
+def test_arm_panel_stays_visible_when_arm_is_disabled():
     widget = FakeText()
     panel = ArmPanel(widget)
     panel.draw(live_telemetry(arm_enabled=False), {})
 
     text = widget.text()
-    assert "ARM NOT READY" in text
-    assert "Arm disabled" in text
-    assert "Limits & Locks" not in text
-    assert "END EFFECTOR POSE" not in text
+    assert "ARM NOT READY" not in text
+    assert "Arm disabled: outputs inhibited" in text
+    assert "Limits & Locks" in text
+    assert "END EFFECTOR POSE" in text
 
 
-def test_arm_panel_clears_while_estopped():
+def test_arm_panel_stays_visible_while_estopped():
     widget = FakeText()
     panel = ArmPanel(widget)
     panel.draw(live_telemetry(rover_estop=True), {})
 
     text = widget.text()
-    assert "ARM NOT READY" in text
-    assert "E-STOP active" in text
-    assert "Base" not in text
+    assert "ARM NOT READY" not in text
+    assert "E-STOP active: arm outputs inhibited" in text
+    assert "Base" in text
 
 
 def test_arm_panel_clears_when_joint_feedback_is_missing():
@@ -182,15 +182,15 @@ def test_arm_panel_clears_when_joint_feedback_is_missing():
     assert "END EFFECTOR POSE" not in text
 
 
-def test_arm_panel_redraws_after_readiness_returns():
+def test_arm_panel_redraws_after_enable_state_changes():
     widget = FakeText()
     panel = ArmPanel(widget)
     panel.draw(live_telemetry(arm_enabled=False), {})
-    assert "ARM NOT READY" in widget.text()
+    assert "Arm disabled: outputs inhibited" in widget.text()
 
     panel.draw(live_telemetry(), {})
     text = widget.text()
-    assert "ARM NOT READY" not in text
+    assert "Arm disabled" not in text
     assert "Limits & Locks" in text
 
 

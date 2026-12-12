@@ -26,8 +26,12 @@ SpacePilot buttons are bridged through the same key handler: number
 buttons 1-6, Shift, Top/Front, Esc, and 3D Lock behave exactly like the
 matching keyboard keys in whichever mode is active.
 
-In Arm mode the Left/Right and PageUp/PageDown keys jog the arm by
-synthesizing SpaceMouse axes, while Up/Down drive the gripper.
+In Life Detection mode the number keys 1-9 and 0 run pumps 1-10 at full
+output while held and release them to zero.
+
+In Arm mode the Left/Right keys jog the arm base by synthesizing
+SpaceMouse axes, while Up/Down drive the gripper.  PageUp/PageDown are
+reserved for cycling the basestation pages.
 
 Enter is a global operator key: it is read in every mode and re-arms the
 rover after a latched heartbeat E-STOP; it takes three completed
@@ -58,31 +62,107 @@ except Exception:
 
 NOT_PRESSED, JUST_PRESSED, HELD, JUST_RELEASED = 0, 1, 2, 3
 
-# inputs key code -> protocol signal name (see protocol.yaml "keyboard")
+# inputs key code -> protocol signal name (see protocol.yaml "life_state")
 LIFE_KEY_MAP = {
-    "KEY_Q": "enable_science",
-    "KEY_W": "move_auger_up",
-    "KEY_S": "move_auger_down",
-    "KEY_H": "auger_home",
-    "KEY_E": "enable_drill",
-    "KEY_R": "slide_next",
-    "KEY_1": "pump_1",
-    "KEY_2": "pump_2",
-    "KEY_3": "pump_3",
-    "KEY_4": "pump_4",
-    "KEY_Z": "spec_slide_next",
-    "KEY_X": "fluoro_slide_next",
-    "KEY_C": "fluoro_micro_pump",
-    "KEY_V": "enable_primer",
-    "KEY_B": "enable_vibration",
+    "KEY_Q": "scooper_arm_1_fwd",
+    "KEY_A": "scooper_arm_1_rev",
+    "KEY_F": "scooper_arm_2_fwd",
+    "KEY_G": "scooper_arm_2_rev",
+    "KEY_T": "scooper_lift_1_up",
+    "KEY_Y": "scooper_lift_1_down",
+    "KEY_U": "scooper_lift_2_up",
+    "KEY_I": "scooper_lift_2_down",
+    "KEY_E": "auger_fwd",
+    "KEY_D": "auger_rev",
+    "KEY_W": "auger_lift_up",
+    "KEY_S": "auger_lift_down",
+    "KEY_H": "auger_lift_home",
+    "KEY_O": "wiper_cw",
+    "KEY_P": "wiper_ccw",
+    "KEY_K": "wiper_home",
+    "KEY_R": "carousel_next",
+    "KEY_J": "carousel_prev",
+    "KEY_L": "carousel_home",
+    "KEY_1": "pump_1_run",
+    "KEY_2": "pump_2_run",
+    "KEY_3": "pump_3_run",
+    "KEY_4": "pump_4_run",
+    "KEY_5": "pump_5_run",
+    "KEY_6": "pump_6_run",
+    "KEY_7": "pump_7_run",
+    "KEY_8": "pump_8_run",
+    "KEY_9": "pump_9_run",
+    "KEY_0": "pump_10_run",
+    "KEY_B": "heater_toggle",
+    "KEY_V": "halogen_toggle",
+    "KEY_Z": "spec_test",
+    "KEY_X": "spec_dark",
+    "KEY_C": "spec_abort",
+    "KEY_F1": "spec_profile_next",
 }
-LIFE_SIGNALS = list(LIFE_KEY_MAP.values())
-LIFE_KEYS = {signal: code.removeprefix("KEY_").lower()
-             for code, signal in LIFE_KEY_MAP.items()}
+# Keypad digits mirror the top-row 1-0 pump keys.
+for _number in range(1, 10):
+    LIFE_KEY_MAP[f"KEY_KP{_number}"] = f"pump_{_number}_run"
+LIFE_KEY_MAP["KEY_KP0"] = "pump_10_run"
 
-# tkinter keysym -> signal name, for the GUI fallback
-TK_LIFE_KEY_MAP = {code.removeprefix("KEY_").lower(): sig
-                   for code, sig in LIFE_KEY_MAP.items()}
+# Full wire order for the life_state message.
+LIFE_ACTIONS = (
+    "scooper_arm_1_fwd",
+    "scooper_arm_1_rev",
+    "scooper_arm_2_fwd",
+    "scooper_arm_2_rev",
+    "scooper_lift_1_up",
+    "scooper_lift_1_down",
+    "scooper_lift_2_up",
+    "scooper_lift_2_down",
+    "auger_fwd",
+    "auger_rev",
+    "auger_lift_up",
+    "auger_lift_down",
+    "auger_lift_home",
+    "wiper_cw",
+    "wiper_ccw",
+    "wiper_home",
+    "carousel_next",
+    "carousel_prev",
+    "carousel_home",
+    "pump_1_run",
+    "pump_2_run",
+    "pump_3_run",
+    "pump_4_run",
+    "pump_5_run",
+    "pump_6_run",
+    "pump_7_run",
+    "pump_8_run",
+    "pump_9_run",
+    "pump_10_run",
+    "heater_toggle",
+    "halogen_toggle",
+    "spec_profile_next",
+    "spec_dark",
+    "spec_test",
+    "spec_abort",
+)
+
+LIFE_SIGNALS = list(LIFE_ACTIONS)
+LIFE_KEYS = {}
+for _code, _signal in LIFE_KEY_MAP.items():
+    _label = _code.removeprefix("KEY_").lower()
+    # Prefer the top-row key when a signal also has a keypad binding.
+    if (_signal not in LIFE_KEYS
+            or (LIFE_KEYS[_signal].startswith("kp")
+                and not _label.startswith("kp"))):
+        LIFE_KEYS[_signal] = _label
+
+# tkinter keysym -> signal name, for the GUI fallback.  Tk spells keypad
+# digits ``KP_1``; the evdev names use ``KEY_KP1``.
+TK_LIFE_KEY_MAP = {
+    code.removeprefix("KEY_").lower(): sig
+    for code, sig in LIFE_KEY_MAP.items() if not code.startswith("KEY_KP")
+}
+TK_LIFE_KEY_MAP.update(
+    {f"kp_{number}": f"pump_{number}_run" for number in range(1, 10)})
+TK_LIFE_KEY_MAP["kp_0"] = "pump_10_run"
 
 # ---------------------------------------------------------------------------
 # Arm keyboard actions (invKin202627 bindings, rover-relevant subset)
@@ -188,16 +268,10 @@ JOG_MAGNITUDE = 60
 ARM_JOG_KEYS = {
     "KEY_LEFT": ("rz", 1),
     "KEY_RIGHT": ("rz", -1),
-    "KEY_PAGEUP": ("rx", 1),
-    "KEY_PAGE_UP": ("rx", 1),
-    "KEY_PAGEDOWN": ("rx", -1),
-    "KEY_PAGE_DOWN": ("rx", -1),
 }
 TK_ARM_JOG_KEYS = {
     "left": ("rz", 1),
     "right": ("rz", -1),
-    "prior": ("rx", 1),
-    "next": ("rx", -1),
 }
 # Arrow keys that the GUI fallback must not steal from text widgets.
 TK_NAV_KEYS = frozenset(TK_ARM_JOG_KEYS) | {"up", "down"}

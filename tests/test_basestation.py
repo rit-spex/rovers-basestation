@@ -73,9 +73,10 @@ def test_spacemouse_and_keyboard_encode():
     sm = {"x": -100, "y": 50, "z": 0, "rx": 1, "ry": -1, "rz": 32767, "buttons": 3}
     assert ENCODER.encode_data(sm, MSG.SPACEMOUSE_ID).hex(" ") == \
         "06 ff 9c 00 32 00 00 00 01 ff ff 7f ff 00 03"
-    kb = Keyboard.life_zero_state() | {"enable_science": 1, "pump_1": 2}
-    assert ENCODER.encode_data(kb, MSG.KEYBOARD_ID).hex(" ") == \
-        "07 01 00 00 00 00 00 02 00 00 00 00 00 00 00 00"
+    kb = Keyboard.life_zero_state() | {
+        "scooper_arm_1_fwd": 1, "pump_1_run": 2}
+    assert ENCODER.encode_data(kb, MSG.LIFE_STATE_ID).hex(" ") == \
+        "07 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
 
     # Arm actions are per-action press states, not a key bitmask.
     arm = Keyboard().get_arm_state()
@@ -367,21 +368,21 @@ def test_detect_type():
 def test_keyboard_press_hold_release_cycle():
     kb = Keyboard()
     kb._release_debounce = 0.0  # no debounce wait in tests
-    kb._press_life("pump_1")
-    assert kb.get_life_state()["pump_1"] == JUST_PRESSED
-    assert kb.get_life_state()["pump_1"] == HELD
-    kb._release_life("pump_1")
-    assert kb.get_life_state()["pump_1"] == JUST_RELEASED
-    assert kb.get_life_state()["pump_1"] == NOT_PRESSED
+    kb._press_life("pump_1_run")
+    assert kb.get_life_state()["pump_1_run"] == JUST_PRESSED
+    assert kb.get_life_state()["pump_1_run"] == HELD
+    kb._release_life("pump_1_run")
+    assert kb.get_life_state()["pump_1_run"] == JUST_RELEASED
+    assert kb.get_life_state()["pump_1_run"] == NOT_PRESSED
 
 
 def test_keyboard_release_debounce_cancels_bounce():
     kb = Keyboard()
-    kb._press_life("pump_1")
+    kb._press_life("pump_1_run")
     kb.get_life_state()
-    kb._release_life("pump_1")
-    kb._press_life("pump_1")  # bounce within the debounce window
-    assert kb.get_life_state()["pump_1"] == HELD  # release was cancelled
+    kb._release_life("pump_1_run")
+    kb._press_life("pump_1_run")  # bounce within the debounce window
+    assert kb.get_life_state()["pump_1_run"] == HELD  # release was cancelled
 
 
 def test_operator_enter_requires_triple_click():
@@ -765,7 +766,7 @@ def make_station(pads, link, keyboard=None):
     station.link = link
     station.telemetry_snapshot = lambda: {}
     station._gates = {name: StreamGate() for name in (
-        "xbox", "spacemouse", "keyboard", "arm_state", "operator",
+        "xbox", "spacemouse", "life_state", "arm_state", "operator",
         "auto_state")}
     station._last_auto_state = None
     station._default_lockout_sent = False

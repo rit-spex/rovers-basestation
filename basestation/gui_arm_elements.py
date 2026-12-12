@@ -178,28 +178,20 @@ def arm_pose_lines(telemetry: dict) -> list[str]:
 
 
 def arm_ready(telemetry: dict) -> bool:
-    """Best-effort arm readiness from the existing telemetry fields.
+    """True when joint feedback is available to draw.
 
-    The rover's internal ``/ARM/READY`` topic also includes torque and
-    joint-feedback freshness, but neither is on the wire.  Enable state,
-    E-STOP, and joint presence cover the important failure modes (an arm
-    Teensy disconnect clears ``arm_enabled``) without changing the protocol.
+    Enable state and E-STOP are shown as panel notes instead of hiding the
+    table: the operator still needs the angles and pose while the outputs
+    are inhibited.  A missing motor key means there is nothing to draw (for
+    example an arm Teensy disconnect).
     """
-    if not telemetry.get("arm_enabled"):
-        return False
-    if telemetry.get("rover_estop"):
-        return False
     return all(telemetry.get(key) is not None for key in ARM_MOTOR_KEYS)
 
 
 def arm_not_ready_reason(telemetry: dict) -> str:
-    """Human-readable reason the Arm panel is cleared."""
+    """Human-readable reason the Arm panel has no data to show."""
     if not isinstance(telemetry.get("_received_at"), (int, float)):
         return "Waiting for arm telemetry"
-    if telemetry.get("rover_estop"):
-        return "E-STOP active"
-    if not telemetry.get("arm_enabled"):
-        return "Arm disabled"
     if any(telemetry.get(key) is None for key in ARM_MOTOR_KEYS):
         return "Waiting for joint feedback"
     return "Arm not ready"
@@ -366,6 +358,8 @@ class ArmPanel:
         toggle_state = tuple(toggles[flag] for flag, _ in ARM_TOGGLES)
         state_key = (mode, flags, locked, angles, moving, pose,
                      age_bucket, teleop, key_state, toggle_state,
+                     bool(telemetry.get("rover_estop")),
+                     bool(telemetry.get("arm_enabled")),
                      self._error_seq,
                      int(error_age) if error_age is not None else None)
         if self._last_state == state_key:
@@ -377,6 +371,12 @@ class ArmPanel:
         stick = widget.yview()[1] >= 0.999
         widget.config(state="normal")
         widget.delete("1.0", "end")
+        if telemetry.get("rover_estop"):
+            widget.insert(
+                "end", "E-STOP active: arm outputs inhibited\n", ("error",))
+        elif not telemetry.get("arm_enabled"):
+            widget.insert(
+                "end", "Arm disabled: outputs inhibited\n", ("off",))
         if not angles_live:
             # No motor angles: show the angle + RPY readouts and the error,
             # with every setting/option hidden.

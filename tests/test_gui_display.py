@@ -113,16 +113,17 @@ def test_keyboard_panel_only_shows_keys_in_use_without_actions():
     content = Display._devices_content(display, {
         "devices": {}, "states": {}, "spacemouse": None,
         "keyboard": {
-            "pump_1": HELD,
-            "pump_2": JUST_PRESSED,
-            "enable_science": NOT_PRESSED,
-            "auger_home": JUST_RELEASED,
+            "pump_1_run": HELD,
+            "pump_2_run": JUST_PRESSED,
+            "scooper_arm_1_fwd": NOT_PRESSED,
+            "auger_lift_home": JUST_RELEASED,
         },
     })
     assert "Keyboard:" in content
     assert "[1]" in content and "[2]" in content
     # Only the keys, never their actions or signal names.
-    for hidden in ("enable_science", "pump_1", "pump_2", "[H]"):
+    for hidden in (
+            "scooper_arm_1_fwd", "pump_1_run", "pump_2_run", "[Q]", "[H]"):
         assert hidden not in content
 
 
@@ -167,3 +168,43 @@ def test_reset_display_clears_sidebar_and_module_panel():
 
     # Local input device content is preserved.
     assert display.devices_text.cget("text") == "Xbox Wireless Controller:"
+
+    # The simulation dropdown keeps the operator's selection across the gap.
+    assert display._view_override == "arm"
+    assert display._view_var.cget("text") == "Arm"
+
+
+def _module_display(**overrides):
+    display = SimpleNamespace(
+        simulation=False,
+        _view_override=None,
+        _module_view="nothing",
+        _view_dropdown=None,
+        _view_var=FakeWidget("None"),
+    )
+
+    def set_view(view):
+        display._module_view = view
+
+    display._set_module_view = set_view
+    for key, value in overrides.items():
+        setattr(display, key, value)
+    return display
+
+
+def test_module_view_follows_the_live_enable_bit():
+    display = _module_display()
+    assert Display._pick_module_view(
+        display, {"rover_estop": False, "life_enabled": True}) == "life"
+
+
+def test_module_view_stays_on_the_last_module_while_estopped():
+    """An E-STOP clears the enable bits but keeps the module data visible."""
+    display = _module_display(_module_view="arm")
+    assert Display._pick_module_view(display, {"rover_estop": True}) == "arm"
+
+
+def test_module_view_falls_back_to_none_without_a_module():
+    display = _module_display()
+    assert Display._pick_module_view(
+        display, {"rover_estop": True}) == "nothing"
