@@ -76,6 +76,20 @@ def test_spectrum_requires_complete_wavelength_metadata():
     assert spectrum_from_telemetry(_telemetry(400, 0, [1] * 64)) is None
 
 
+def test_spectrometer_panel_renders_dash_structure_without_telemetry():
+    widget = FakeText()
+    panel = object.__new__(SpectrometerPanel)
+    panel.text = widget
+    panel._last_state = None
+    panel.reset()
+
+    assert "TOP 3 WAVELENGTHS" in widget.content
+    assert "|#1|         - |" in widget.content
+    assert "| State       |     - |       |" in widget.content
+    assert "Result: -" in widget.content
+    assert "Waiting" not in widget.content
+
+
 def test_spectrum_builds_the_wavelength_axis():
     counts = [0] * 64
     counts[2] = 40

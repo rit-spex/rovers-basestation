@@ -10,11 +10,12 @@
 from basestation.devices.keyboard import HELD, JUST_PRESSED
 from basestation.panels.base import (
     TextPanel, editing_text, insert_action_chips, insert_item_table,
-    set_text, text_table)
-from basestation.panels.life_base import int_value, spec_result_label
+    text_table)
+from basestation.panels.life_base import spec_result_label
 from basestation.panels.life_render import configure_life_tags
 from basestation.panels.spectrum_data import (
-    COUNT_SIGNALS, local_maxima, spectrum_from_telemetry)
+    COUNT_SIGNALS, TOP_PEAKS, local_maxima, spectrum_from_telemetry)
+from basestation.panels.telemetry_render import PLACEHOLDER, format_value
 
 ACTION_GROUPS = (
     ("Heater / Spectrometer", (
@@ -60,40 +61,42 @@ class SpectrometerPanel(TextPanel):
     def _insert_top_peaks(widget, telemetry):
         widget.insert("end", "TOP 3 WAVELENGTHS\n", ("life_group",))
         bundle = spectrum_from_telemetry(telemetry)
-        if bundle is None:
-            widget.insert("end", "Waiting for spectrum telemetry...\n",
-                          ("life_off",))
-            widget.insert("end", "\n", ("life_text",))
-            return
-        wavelengths, counts = bundle
-        peaks = local_maxima(counts)
-        rows = [
-            (f"#{rank}",
-             f"{wavelengths[index]:.1f} nm ({counts[index]:.0f})")
-            for rank, index in enumerate(peaks, start=1)
-        ]
-        if not rows:
-            widget.insert("end", "No local maxima\n", ("life_off",))
-        else:
-            for line in text_table(("#", "WAVELENGTH"), rows,
-                                   indent="", min_width=4,
-                                   compact_first=True):
-                widget.insert("end", line + "\n", ("life_text",))
+        rows = []
+        if bundle is not None:
+            wavelengths, counts = bundle
+            peaks = local_maxima(counts)
+            rows = [
+                (f"#{rank}",
+                 f"{wavelengths[index]:.1f} nm ({counts[index]:.0f})")
+                for rank, index in enumerate(peaks, start=1)
+            ]
+        row_count = len(rows)
+        rows.extend((f"#{rank}", PLACEHOLDER)
+                    for rank in range(row_count + 1, TOP_PEAKS + 1))
+        for line in text_table(("#", "WAVELENGTH"), rows,
+                               indent="", min_width=4,
+                               compact_first=True):
+            widget.insert("end", line + "\n", ("life_text",))
         widget.insert("end", "\n", ("life_text",))
 
     @staticmethod
     def _insert_summary(widget, telemetry):
         widget.insert("end", "SPECTROMETER\n", ("life_group",))
         rows = (
-            ("State", int_value(telemetry, "spec_state"), ""),
-            ("Peak", int_value(telemetry, "spec_peak_nm"), "nm"),
-            ("Peak counts", int_value(telemetry, "spec_peak_counts"), ""),
+            ("State", format_value(telemetry, "spec_state", 0), ""),
+            ("Peak", format_value(telemetry, "spec_peak_nm", 0), "nm"),
+            ("Peak counts", format_value(
+                telemetry, "spec_peak_counts", 0), ""),
         )
         insert_item_table(widget, rows)
         widget.insert("end", "Result: ", ("life_text",))
-        widget.insert("end", spec_result_label(telemetry) + "\n",
-                      ("life_text",))
+        result = (PLACEHOLDER if telemetry.get("spec_result") is None
+                  else spec_result_label(telemetry))
+        widget.insert("end", result + "\n", ("life_text",))
 
     def reset(self):
         self._last_state = None
-        set_text(self.text, "Waiting for spectrum telemetry...")
+        with editing_text(self.text) as widget:
+            insert_action_chips(widget, set(), ACTION_GROUPS)
+            self._insert_top_peaks(widget, {})
+            self._insert_summary(widget, {})

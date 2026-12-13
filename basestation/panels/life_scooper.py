@@ -9,7 +9,7 @@
 
 from basestation.panels.base import insert_action_chips, insert_item_table
 from basestation.panels.life_base import (
-    LifePanel, centidegree_value, int_value, switch_text)
+    LifePanel, display_value, scaled_value, switch_value)
 
 ACTION_GROUPS = (
     ("Scoopers", (
@@ -44,18 +44,15 @@ class LifeScooperPanel(LifePanel):
         widget.insert("end", "SCOOPERS / AUGER\n", ("life_group",))
         rows = (
             ("Scoop 1",
-             centidegree_value(telemetry,
-                               "scooper_arm_1_angle_centideg"), "deg"),
+             scaled_value(telemetry, "scooper_arm_1_angle_centideg"), "deg"),
             ("Scoop 2",
-             centidegree_value(telemetry,
-                               "scooper_arm_2_angle_centideg"), "deg"),
-            ("Auger", int_value(telemetry, "auger_lift_height_mm"), "mm"),
+             scaled_value(telemetry, "scooper_arm_2_angle_centideg"), "deg"),
+            ("Auger", display_value(telemetry, "auger_lift_height_mm"), "mm"),
             ("Wiper",
-             centidegree_value(telemetry, "wiper_angle_centideg"), "deg"),
-            ("Limit 1", switch_text(telemetry.get("limit_switch_1")), ""),
-            ("Limit 2", switch_text(telemetry.get("limit_switch_2")), ""),
-            ("Limit 3", switch_text(telemetry.get("limit_switch_3")), ""),
-            ("Auger LS",
-             switch_text(telemetry.get("auger_limit_switch")), ""),
+             scaled_value(telemetry, "wiper_angle_centideg"), "deg"),
+            ("Limit 1", switch_value(telemetry, "limit_switch_1"), ""),
+            ("Limit 2", switch_value(telemetry, "limit_switch_2"), ""),
+            ("Limit 3", switch_value(telemetry, "limit_switch_3"), ""),
+            ("Auger LS", switch_value(telemetry, "auger_limit_switch"), ""),
         )
         insert_item_table(widget, rows)

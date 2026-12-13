@@ -9,7 +9,7 @@
 
 from basestation.panels.base import insert_action_chips, text_table
 from basestation.panels.life_base import (
-    DC_PUMP_COUNT, PUMP_SIGNALS, TEMP_KEYS, LifePanel, int_value,
+    DC_PUMP_COUNT, PUMP_SIGNALS, TEMP_KEYS, LifePanel, display_value,
     pump_is_on)
 
 ACTION_GROUPS = (
@@ -24,11 +24,14 @@ ACTION_GROUPS = (
 
 def pump_table(telemetry) -> list[str]:
     """Eight DC pumps in two four-column bands, values are percent."""
-    bitmask = telemetry.get("pump_bitmask", 0)
-    values = [
-        "100" if pump_is_on(bitmask, number) else "0"
-        for number in range(1, DC_PUMP_COUNT + 1)
-    ]
+    bitmask = telemetry.get("pump_bitmask")
+    if bitmask is None:
+        values = ["-"] * DC_PUMP_COUNT
+    else:
+        values = [
+            "100" if pump_is_on(bitmask, number) else "0"
+            for number in range(1, DC_PUMP_COUNT + 1)
+        ]
     return text_table(("PUMP", "P1", "P2", "P3", "P4"), (
         ("1-4", *values[:4]),
         ("5-8", *values[4:]),
@@ -37,7 +40,7 @@ def pump_table(telemetry) -> list[str]:
 
 def temperature_table(telemetry) -> list[str]:
     """Two four-column bands for the eight temperature probes."""
-    values = [str(int_value(telemetry, key)) for key in TEMP_KEYS]
+    values = [display_value(telemetry, key) for key in TEMP_KEYS]
     return text_table(("TEMP", "T1", "T2", "T3", "T4"), (
         ("1-4", *values[:4]),
         ("5-8", *values[4:]),

@@ -1,5 +1,6 @@
 """BMS and Sensors panel formatting for the Telemetry page."""
 
+from basestation.panels.autonomous import autonomous_rows
 from basestation.panels.bms import BMSPanel, bms_ready
 from basestation.panels.sensors import SensorsPanel, sensors_ready
 
@@ -121,3 +122,15 @@ def test_sensors_panel_renders_full_layout_without_telemetry():
     assert "ORIENTATION" in widget.content
     assert "Accel (m/s2)" in widget.content
     assert "Waiting" not in widget.content
+
+
+def test_autonomous_rows_keep_structure_with_dash_placeholders():
+    rows = dict(autonomous_rows({}))
+
+    assert rows == {
+        "Drive Speed Left": "-",
+        "Drive Speed Right": "-",
+        "Yaw": "-",
+        "Pitch": "-",
+        "Roll": "-",
+    }

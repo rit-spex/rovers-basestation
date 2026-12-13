@@ -110,7 +110,8 @@ class InputsPanel(TextPanel):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.text.tag_configure("device_title", foreground="#1c71d8")
+        self.text.tag_configure(
+            "device_title", foreground="#1c71d8", underline=True)
 
     def update(self, telemetry, snap, module_view="nothing"):
         content = devices_content(snap, module_view)

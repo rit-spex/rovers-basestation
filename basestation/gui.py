@@ -133,6 +133,7 @@ class Display:
 
     def _build_ui(self):
         # Imported here so the headless display never needs tkinter.
+        from basestation.pages.arm_page import ArmPage
         from basestation.pages.spectrometer_page import SpectrometerPage
         from basestation.pages.telemetry_page import TelemetryPage
 
@@ -146,6 +147,8 @@ class Display:
 
         self.basestation_page = BasestationPage(notebook, self)
         notebook.add(self.basestation_page.frame, text="Basestation")
+        self.arm_page = ArmPage(notebook)
+        notebook.add(self.arm_page.frame, text="Arm")
         self.life_page = LifeDetectionPage(notebook)
         notebook.add(self.life_page.frame, text="Life Detection")
         self._life_tab = str(self.life_page.frame)
@@ -280,6 +283,7 @@ class Display:
                 self._pick_module_view(telemetry)
                 self._draw_panels(telemetry, snap)
                 self._show_main_module_panel()
+                self.arm_page.update(telemetry, snap)
                 self.life_page.update(snap)
                 self.spectrometer.update(telemetry)
                 self.telemetry_page.update(telemetry)
@@ -298,6 +302,9 @@ class Display:
         self._set_page_status(text, color)
         for panel in getattr(self, "_module_panels", {}).values():
             panel.reset()
+        page = getattr(self, "arm_page", None)
+        if page is not None:
+            page.clear()
         page = getattr(self, "life_page", None)
         if page is not None:
             page.clear()

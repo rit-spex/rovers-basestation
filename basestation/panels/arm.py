@@ -15,8 +15,7 @@ rejection banner, and the :class:`ArmPanel` wrapper.
 import logging
 import time
 
-from basestation.panels.base import (
-    TextPanel, editing_text, set_text, text_table)
+from basestation.panels.base import TextPanel, editing_text, text_table
 from basestation.protocol import error_text
 
 log = logging.getLogger(__name__)
@@ -251,14 +250,15 @@ class ArmRenderer:
         self._arm_keys_prev.clear()
 
     def draw(self, telemetry, snap=None):
-        """Colored arm state + joint table in the Arm panel."""
+        """Colored arm state + joint table in the Arm panel.
+
+        The full structure is drawn before the first telemetry packet, with
+        dashes standing in for any value the rover has not sent yet.
+        """
         snap = snap or {}
-        if not arm_ready(telemetry):
-            self._draw_not_ready(telemetry)
-            return
-        mode = int(telemetry.get("arm_operation_mode", 0))
-        flags = int(telemetry.get("arm_flags", 0))
-        locked = int(telemetry.get("locked_joints", 0))
+        mode = int(telemetry.get("arm_operation_mode", 0) or 0)
+        flags = int(telemetry.get("arm_flags", 0) or 0)
+        locked = int(telemetry.get("locked_joints", 0) or 0)
         angles = tuple(telemetry.get(key) for _, key in ARM_JOINTS)
         moving = self._moving_joints(telemetry, time.monotonic())
         motor_keys = ARM_MOTOR_KEYS
@@ -325,18 +325,9 @@ class ArmRenderer:
             if telemetry.get("rover_estop"):
                 widget.insert(
                     "end", "E-STOP active: arm outputs inhibited\n", ("error",))
-            elif not telemetry.get("arm_enabled"):
+            elif telemetry.get("arm_enabled") is False:
                 widget.insert(
                     "end", "Arm disabled: outputs inhibited\n", ("off",))
-            if not angles_live:
-                # No motor angles: show the angle + RPY readouts and the error,
-                # with every setting/option hidden.
-                self._insert_joint_table(
-                    widget, telemetry, locked, moving, show_state=False)
-                self._insert_error(widget, show_error, error_age)
-                self._insert_footer(widget, telemetry, angles_live)
-                self._insert_pose(widget, telemetry)
-                return
 
             self._insert_joint_table(widget, telemetry, locked, moving)
             self._insert_error(widget, show_error, error_age)
@@ -376,26 +367,6 @@ class ArmRenderer:
             widget.insert("end", "Home: Shift+1-5\n", ("off",))
             self._insert_footer(widget, telemetry, angles_live)
             self._insert_pose(widget, telemetry)
-
-    def _draw_not_ready(self, telemetry):
-        """Replace stale arm data with a clear not-ready readout."""
-        reason = arm_not_ready_reason(telemetry)
-        received = telemetry.get("_received_at")
-        age_bucket = (int(max(0.0, time.time() - received))
-                      if isinstance(received, (int, float)) else None)
-        state_key = ("not_ready", reason, age_bucket)
-        if self._last_state == state_key:
-            return
-        # Drop local latches and angle caches so reconnecting starts clean.
-        self.reset()
-        self._last_state = state_key
-
-        widget = self.widget
-        with editing_text(widget):
-            widget.insert("end", "ARM NOT READY\n", ("telemetry_missing",))
-            widget.insert("end", reason + "\n", ("off",))
-            widget.insert("end", "\n", ("off",))
-            widget.insert("end", last_packet_line(telemetry) + "\n", ("header",))
 
     @staticmethod
     def _insert_options(widget, title, rows):
@@ -563,4 +534,4 @@ class ArmPanel(TextPanel):
 
     def reset(self):
         self.renderer.reset()
-        set_text(self.text, "Waiting for rover telemetry...")
+        self.renderer.draw({}, {})

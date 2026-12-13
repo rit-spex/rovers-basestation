@@ -259,6 +259,14 @@ is reachable it falls back to the headless display automatically.
 | keyboard Shift+PageUp / Shift+PageDown | previous / next module panel (Life Detection mode) |
 | SpaceMouse | 6DOF arm control |
 
+### Arm page
+
+The **Arm** tab puts the Arm panel on the left and a 4x4 ToF distance
+grid on the right. Each cell is colored on a blue-to-red scale for
+0 to 25.4 inches; cells without a reading stay gray and show `- in`. The
+panel reads `tof_1` through `tof_16` (or `tof_distance_1` through
+`tof_distance_16`, or a sixteen-value `tof` list).
+
 ### Spectrometer page
 
 The **Spectrometer** tab puts the Spectrometer panel on the left and the
@@ -297,7 +305,10 @@ imu_accel_x/y/z, imu_gyro_x/y/z, imu_mag_x/y/z
 ```
 
 Both cards render their full layout immediately, before the first telemetry
-packet, and use `-` for any field the rover has not sent yet.
+packet, and use `-` for any field the rover has not sent yet. The Arm,
+Autonomous, Life Detection, and Spectrometer panels follow the same rule:
+their tables and readouts stay in place with `-` placeholders until the
+first packet arrives.
 
 ### Basestation panels and Life Detection page
 
@@ -413,11 +424,12 @@ basestation/
                  bms.py, sensors.py, telemetry_render.py,
                  life_base.py, life_render.py,
                  life_scooper.py, life_carousel.py, life_reservoir.py,
-                 spectrometer.py, spectrum_data.py
+                 spectrometer.py, spectrum_data.py, tof.py
                  (each panel owns its own display logic; base.py
                   holds the shared Text lifecycle/table/action helpers)
   pages/         notebook pages that arrange multiple panels side by side:
                  basestation_page.py (sidebar + module panels),
+                 arm_page.py (Arm panel + ToF 4x4 grid),
                  life_page.py (three Life columns),
                  spectrometer_page.py (Spectrometer panel + plot),
                  telemetry_page.py (BMS + Sensors cards),

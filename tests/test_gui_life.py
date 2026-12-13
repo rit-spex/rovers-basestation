@@ -138,13 +138,17 @@ def test_life_status_text_reports_stop_and_disabled():
         _telemetry(life_enabled=False)).lower()
 
 
-def test_life_panel_waits_for_life_telemetry():
+def test_life_panel_renders_structure_with_dashes_before_telemetry():
     widget = FakeText()
     panel = object.__new__(LifeScooperPanel)
     panel.text = widget
     panel._last_state = None
     panel._show_not_ready()
-    assert "LIFE DETECTION NOT READY" in widget.content
+    assert "SCOOPERS / AUGER" in widget.content
+    assert "| Scoop 1  |     - |   deg |" in widget.content
+    assert "| Limit 1  |     - |       |" in widget.content
+    assert "NOT READY" not in widget.content
+    assert "Waiting" not in widget.content
 
 
 def test_pump_nine_and_ten_are_on_the_wire():

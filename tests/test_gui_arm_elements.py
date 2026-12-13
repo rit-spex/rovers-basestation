@@ -169,7 +169,7 @@ def test_arm_panel_stays_visible_while_estopped():
     assert "Base" in text
 
 
-def test_arm_panel_clears_when_joint_feedback_is_missing():
+def test_arm_panel_keeps_structure_with_dashes_when_feedback_is_missing():
     widget = FakeText()
     panel = ArmRenderer(widget)
     telemetry = live_telemetry()
@@ -177,9 +177,13 @@ def test_arm_panel_clears_when_joint_feedback_is_missing():
     panel.draw(telemetry, {})
 
     text = widget.text()
-    assert "ARM NOT READY" in text
-    assert "Waiting for joint feedback" in text
-    assert "END EFFECTOR POSE" not in text
+    assert "ARM NOT READY" not in text
+    assert "3 Elbow      --" in text
+    assert "Limits & Locks" in text
+    assert "Actions" in text
+    assert "ARM TELEMETRY: MISSING" in text
+    assert "END EFFECTOR POSE" in text
+    assert "|T|--- | --- | --- |" in text
 
 
 def test_arm_panel_redraws_after_enable_state_changes():

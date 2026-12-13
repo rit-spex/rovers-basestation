@@ -17,6 +17,7 @@ import time
 from basestation.devices.keyboard import HELD, JUST_PRESSED
 from basestation.panels.base import TextPanel, editing_text
 from basestation.panels.life_render import configure_life_tags
+from basestation.panels.telemetry_render import PLACEHOLDER, format_value
 
 # Keep in sync with life_detection.life_spectrum.RESULT_LABELS.  The
 # basestation is deployed separately from the rover ROS workspace, so the
@@ -100,6 +101,46 @@ def centidegree_value(telemetry, key):
         return "--"
 
 
+def display_value(telemetry, key, decimals=0):
+    """Format a life value the BMS way: a dash when it is absent."""
+    return format_value(telemetry, key, decimals)
+
+
+def scaled_value(telemetry, key, divisor=100.0, decimals=1):
+    """Format a scaled value, keeping the dash placeholder for no data."""
+    value = telemetry.get(key)
+    if value is None:
+        return PLACEHOLDER
+    try:
+        return f"{float(value) / divisor:.{decimals}f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def on_off_value(telemetry, key):
+    """ON/OFF readout that uses a dash until the field has arrived."""
+    value = telemetry.get(key)
+    if value is None:
+        return PLACEHOLDER
+    return "ON" if value else "OFF"
+
+
+def switch_value(telemetry, key):
+    """Limit-switch readout that uses a dash until the field has arrived."""
+    value = telemetry.get(key)
+    if value is None:
+        return PLACEHOLDER
+    return switch_text(value)
+
+
+def fault_value(telemetry, key="fault_flags"):
+    """Hex fault bitmask, or a dash when the rover has not sent it."""
+    value = telemetry.get(key)
+    if value is None:
+        return PLACEHOLDER
+    return f"0x{int_value(telemetry, key):04X}"
+
+
 def switch_text(on) -> str:
     return "[x]" if on else "[ ]"
 
@@ -115,10 +156,6 @@ class LifePanel(TextPanel):
         raise NotImplementedError
 
     def update(self, telemetry, snap, module_view="nothing"):
-        if not life_ready(telemetry):
-            self._show_not_ready()
-            return
-
         key_state = snap.get("keyboard") or {}
         active = {signal for signal, state in key_state.items()
                   if state in (JUST_PRESSED, HELD)}
@@ -141,9 +178,8 @@ class LifePanel(TextPanel):
         self._show_not_ready()
 
     def _show_not_ready(self):
+        """Draw the panel structure with dash placeholders for missing data."""
         if not self.should_redraw(("not_ready", self.key)):
             return
         with editing_text(self.text) as widget:
-            widget.insert("end", "LIFE DETECTION NOT READY\n",
-                          ("life_missing",))
-            widget.insert("end", STATUS_WAITING + "\n", ("life_off",))
+            self.render(widget, {}, set())
