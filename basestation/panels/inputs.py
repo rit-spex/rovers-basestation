@@ -7,7 +7,7 @@
 # ------------------------------------------------------------------
 """Inputs panel for the Basestation tab."""
 
-from basestation.keyboard import HELD, JUST_PRESSED, Keyboard
+from basestation.devices.keyboard import HELD, JUST_PRESSED, Keyboard
 from basestation.panels.base import TextPanel, set_text, text_table
 from basestation.protocol import CONSTANTS
 

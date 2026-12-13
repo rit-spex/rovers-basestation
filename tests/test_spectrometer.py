@@ -8,7 +8,7 @@ from basestation.panels.spectrum_data import (COUNT_SIGNALS, local_maxima,
                                               nice_ticks,
                                               spectrum_from_telemetry,
                                               wavelength_to_color)
-from basestation.keyboard import ARM_JOG_KEYS, TK_ARM_JOG_KEYS
+from basestation.devices.keyboard import ARM_JOG_KEYS, TK_ARM_JOG_KEYS
 from basestation.protocol import CONSTANTS, MessageEncoder
 
 

@@ -13,8 +13,8 @@ import pytest
 pytest.importorskip("PIL")
 from PIL import Image  # noqa: E402
 
-from basestation import spacemouse_lcd  # noqa: E402
-from basestation.spacemouse_lcd import (FRAME_BYTES, LCD_HEIGHT,  # noqa: E402
+from basestation.devices import spacemouse_lcd  # noqa: E402
+from basestation.devices.spacemouse_lcd import (FRAME_BYTES, LCD_HEIGHT,  # noqa: E402
                                         LCD_REFRESH_HZ, LCD_WIDTH,
                                         LCDStatusLoop, SpacePilotLCD,
                                         encode_frame, render_splash,

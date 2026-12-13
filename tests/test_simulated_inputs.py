@@ -3,10 +3,10 @@
 from types import SimpleNamespace
 
 from basestation.pages.sim_inputs_page import SimulatorWindow
-from basestation.simulated_input_devices import (SimGamepads, SimKeyboard,
+from basestation.devices.simulated_input_devices import (SimGamepads, SimKeyboard,
                                                  SimSpaceMouse,
                                                  SimulatedInputs)
-from basestation.spacemouse import SpaceMouse
+from basestation.devices.spacemouse import SpaceMouse
 
 
 class FakeControl:

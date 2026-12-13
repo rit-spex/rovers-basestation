@@ -23,8 +23,8 @@ from basestation.app import (AXIS_LY, AXIS_RY, HEARTBEAT_PERIOD,
                              arm_wire_state, default_lockout_state,
                              xbox_wire_values)
 from basestation.comms import Link
-from basestation.gamepads import N64, XBOX, Gamepads, detect_type
-from basestation.keyboard import (ARM_STATE_SIGNALS, HELD, JUST_PRESSED,
+from basestation.devices.gamepads import N64, XBOX, Gamepads, detect_type
+from basestation.devices.keyboard import (ARM_STATE_SIGNALS, HELD, JUST_PRESSED,
                                   JUST_RELEASED, NOT_PRESSED, Keyboard)
 from basestation.protocol import CONSTANTS, MSG, MessageEncoder
 
@@ -87,7 +87,7 @@ def test_spacemouse_and_keyboard_encode():
 
 
 def test_spacemouse_detection_ignores_other_logitech_and_gamepad_devices():
-    from basestation.spacemouse import SpaceMouse
+    from basestation.devices.spacemouse import SpaceMouse
 
     sm = SpaceMouse.__new__(SpaceMouse)
     sm._product_id = CONSTANTS.SPACEMOUSE.PRODUCT_ID
@@ -433,7 +433,7 @@ def test_operator_enter_clicks_expire_after_window():
 
 
 def test_keyboard_scan_failure_is_unknown_not_disconnect(monkeypatch):
-    import basestation.keyboard as kbmod
+    import basestation.devices.keyboard as kbmod
 
     class Boom:
         def DeviceManager(self):

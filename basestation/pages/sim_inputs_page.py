@@ -19,10 +19,10 @@ except ImportError:  # headless machine
     tk = None
     ttk = None
 
-from basestation.keyboard import (ARM_KEY_MAP, ARM_NUMBER_MAP, LIFE_KEYS)
-from basestation.keyboard import LIFE_SIGNALS
+from basestation.devices.keyboard import (ARM_KEY_MAP, ARM_NUMBER_MAP, LIFE_KEYS)
+from basestation.devices.keyboard import LIFE_SIGNALS
 from basestation.protocol import CONSTANTS
-from basestation.simulated_input_devices import SPACEMOUSE_AXES
+from basestation.devices.simulated_input_devices import SPACEMOUSE_AXES
 
 # Keyboard key label -> protocol signal, for highlighting mapped keycaps.
 KEYBOARD_LABELS = {label.upper(): signal

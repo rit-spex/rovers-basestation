@@ -27,14 +27,14 @@ import threading
 import time
 
 from basestation.comms import Link
-from basestation.gamepads import N64, XBOX, Gamepads
+from basestation.devices.gamepads import N64, XBOX, Gamepads
 from basestation.gui import create_display
-from basestation.keyboard import (ARM_STATE_SIGNALS, JUST_PRESSED,
+from basestation.devices.keyboard import (ARM_STATE_SIGNALS, JUST_PRESSED,
                                   NOT_PRESSED, Keyboard)
 from basestation.protocol import CONSTANTS, MSG, env_flag
-from basestation.simulated_input_devices import SimulatedInputs
-from basestation.spacemouse import SpaceMouse
-from basestation.spacemouse_lcd import LCDStatusLoop
+from basestation.devices.simulated_input_devices import SimulatedInputs
+from basestation.devices.spacemouse import SpaceMouse
+from basestation.devices.spacemouse_lcd import LCDStatusLoop
 
 log = logging.getLogger(__name__)
 

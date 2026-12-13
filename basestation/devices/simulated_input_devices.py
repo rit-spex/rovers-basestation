@@ -28,12 +28,12 @@ import socket
 import threading
 from math import floor
 
-from basestation.gamepads import (AXIS_MAX, AXIS_MIN, DEADBAND,
+from basestation.devices.gamepads import (AXIS_MAX, AXIS_MIN, DEADBAND,
                                   DRIVE_SPEED_DEFAULT, N64, NEUTRAL, XBOX,
                                   XBOX_STICKS, _defaults)
-from basestation.keyboard import Keyboard, LIFE_SIGNALS
+from basestation.devices.keyboard import Keyboard, LIFE_SIGNALS
 from basestation.protocol import CONSTANTS, MSG
-from basestation.spacemouse import SpaceMouse
+from basestation.devices.spacemouse import SpaceMouse
 
 log = logging.getLogger(__name__)
 

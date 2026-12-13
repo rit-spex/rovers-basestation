@@ -9,8 +9,8 @@
 
 import struct
 
-from basestation import spacemouse
-from basestation.spacemouse import SpaceMouse
+from basestation.devices import spacemouse
+from basestation.devices.spacemouse import SpaceMouse
 
 
 def test_single_report_carries_all_six_axes():

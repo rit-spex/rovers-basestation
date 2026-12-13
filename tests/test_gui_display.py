@@ -15,7 +15,7 @@ from basestation.panels.inputs import devices_content, xbox_table
 from basestation.panels.status import (
     BLUE, GRAY, GREEN, RED, STATUS_ESTOPPED, STATUS_NOT_CONNECTED,
     STATUS_READY, YELLOW, StatusPanel, rover_status_style)
-from basestation.keyboard import (HELD, JUST_PRESSED, JUST_RELEASED,
+from basestation.devices.keyboard import (HELD, JUST_PRESSED, JUST_RELEASED,
                                   NOT_PRESSED)
 
 NOW = 1000.0

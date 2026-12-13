@@ -1,6 +1,6 @@
 """Arm keyboard mode and press-state tests."""
 
-from basestation.keyboard import (
+from basestation.devices.keyboard import (
     ARM_JOG_KEYS, ARM_KEY_MAP, ARM_STATE_SIGNALS, HELD, JUST_PRESSED,
     JUST_RELEASED, NOT_PRESSED, TK_ARM_JOG_KEYS, TK_ARM_KEY_MAP, Keyboard)
 

@@ -371,12 +371,13 @@ START, closing the window, and Ctrl+C still quit and send QUIT.
 ```
 basestation/
   app.py         control loop + main()
-  gamepads.py    Xbox/N64 reading, mode flags, hotplug
-  spacemouse.py  SpaceMouse HID reader
-  spacemouse_lcd.py  SpacePilot LCD driver (ctypes + Pillow)
-  keyboard.py    life/arm keys with press states
-  simulated_input_devices.py  simulated controllers + UDP control
-                             (--sim-inputs)
+  devices/       operator input/output adapters:
+                 gamepads.py (Xbox/N64 reading, mode flags, hotplug),
+                 keyboard.py (life/arm keys with press states),
+                 spacemouse.py (HID reader),
+                 spacemouse_lcd.py (SpacePilot LCD driver),
+                 simulated_input_devices.py (simulated controllers +
+                 UDP control for --sim-inputs)
   arm_view/      standalone 3D renderer (not wired into the app)
   comms.py       XBee/UDP link, dedup, telemetry decode
   gui.py         tkinter GUI + headless fallback

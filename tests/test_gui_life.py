@@ -7,7 +7,7 @@ from basestation.panels.life_base import (LIFE_TELEMETRY_KEYS,
                                          spec_result_label)
 from basestation.panels.life_reservoir import LifeReservoirPanel
 from basestation.panels.life_scooper import LifeScooperPanel
-from basestation.keyboard import (LIFE_ACTIONS, LIFE_KEY_MAP, HELD,
+from basestation.devices.keyboard import (LIFE_ACTIONS, LIFE_KEY_MAP, HELD,
                                   JUST_PRESSED, JUST_RELEASED, NOT_PRESSED,
                                   Keyboard)
 from basestation.protocol import CONSTANTS, MSG, MessageEncoder

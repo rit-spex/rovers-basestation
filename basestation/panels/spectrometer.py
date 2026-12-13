@@ -7,7 +7,7 @@
 # ------------------------------------------------------------------
 """Spectrometer panel: top wavelengths and spectrometer summary."""
 
-from basestation.keyboard import HELD, JUST_PRESSED
+from basestation.devices.keyboard import HELD, JUST_PRESSED
 from basestation.panels.base import (
     TextPanel, editing_text, insert_action_chips, insert_item_table,
     set_text, text_table)

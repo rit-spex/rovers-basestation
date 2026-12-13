@@ -14,7 +14,7 @@ the common Text-panel bookkeeping they all use.
 
 import time
 
-from basestation.keyboard import HELD, JUST_PRESSED
+from basestation.devices.keyboard import HELD, JUST_PRESSED
 from basestation.panels.base import TextPanel, editing_text
 from basestation.panels.life_render import configure_life_tags
 

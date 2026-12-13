@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from basestation.spacemouse_lcd import (LCD_HEIGHT, LCD_WIDTH,  # noqa: E402
+from basestation.devices.spacemouse_lcd import (LCD_HEIGHT, LCD_WIDTH,  # noqa: E402
                                         SpacePilotLCD, detected_hid_ids,
                                         find_library, render_lines,
                                         spacepilot_connected)
