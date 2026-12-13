@@ -19,8 +19,12 @@ import logging
 import threading
 import time
 
-from basestation.keyboard import Keyboard
-from basestation.protocol import CONSTANTS, MessageEncoder, env_flag
+from basestation.panels.status import RED, STATUS_NOT_CONNECTED, YELLOW
+from basestation.pages.basestation_page import MODULE_LABELS, BasestationPage
+from basestation.pages.life_page import (
+    LIFE_PANEL_CLASSES, LifeDetectionPage)
+from basestation.pages.sim_inputs_page import SimInputsPage
+from basestation.protocol import env_flag
 
 log = logging.getLogger(__name__)
 
@@ -30,33 +34,33 @@ try:
 except ImportError:
     tk = None
 
-WINDOW_SIZE = "800x560"
-SIDEBAR_WIDTH = 200
-INDICATOR_SIZE = 25
-RED, GREEN, BLUE, GRAY = "#a51d2d", "#26a269", "#1c71d8", "#333"
+WINDOW_SIZE = "800x640"
+REFRESH_PERIOD_MS = 50
+LIFE_PANEL_KEYS = tuple(panel.key for panel in LIFE_PANEL_CLASSES)
 TELEMETRY_TIMEOUT = 2.5 # should never be less than 1.5
+PAGE_STATUS_WIDTH = 118
+PAGE_STATUS_HEIGHT = 20
+PAGE_STATUS_RADIUS = 9
 
-# Which telemetry signals each module view shows, from the protocol itself
-_MESSAGES = MessageEncoder().get_messages().values()
-_SIGNALS = {m["name"]: set(m["values"]) for m in _MESSAGES}
-MODULE_SIGNALS = {
-    "life": _SIGNALS["life_detection"],
-    "arm": _SIGNALS["arm_encoders"],
-    "auto": _SIGNALS["drive_imu"],
-}
-MODULE_LABELS = {"nothing": "Nothing", "life": "Life Detection",
-                 "auto": "Autonomous", "arm": "Arm"}
+def telemetry_stale(telemetry: dict, now: float) -> bool:
+    """True only after rover telemetry has arrived and then gone quiet.
 
-KEY_STATE_LABELS = {0: "-", 1: "PRESS", 2: "HOLD", 3: "REL"}
+    No telemetry yet is not stale: the Basestation tab must keep showing the
+    local inputs and link status while waiting for the rover's first packet.
+    """
+    received_at = telemetry.get("_received_at")
+    if not isinstance(received_at, (int, float)):
+        return False
+    return now - received_at >= TELEMETRY_TIMEOUT
 
 
-def create_display(simulation: bool = False):
+def create_display(simulation: bool = False, with_sim_inputs: bool = False):
     """The tkinter display, or the headless one when GUI is unavailable."""
     if env_flag("XBEE_NO_GUI") or tk is None:
         log.info("Using headless display")
         return HeadlessDisplay()
     try:
-        return Display(simulation)
+        return Display(simulation, with_sim_inputs=with_sim_inputs)
     except Exception as exc:
         log.warning("GUI unavailable (%s) - using headless display", exc)
         return HeadlessDisplay()
@@ -81,17 +85,17 @@ class HeadlessDisplay:
 class Display:
     """Tkinter GUI: mode/status sidebar, input devices, module telemetry."""
 
-    def __init__(self, simulation: bool):
+    def __init__(self, simulation: bool, with_sim_inputs: bool = False):
         self.simulation = simulation
-        self._drive_speeds = range(CONSTANTS.DRIVE_SPEED.MIN,
-                                   CONSTANTS.DRIVE_SPEED.MAX + 1,
-                                   CONSTANTS.DRIVE_SPEED.INCREMENT)
-        self._auto_modes = CONSTANTS.AUTO_STATE.NAME_BY_VALUE
+        self.with_sim_inputs = with_sim_inputs
         self._lock = threading.Lock()
         self._snapshot = {}
         self._started_at = time.time()
         self._module_view = "nothing"
         self._view_override = None  # dropdown selection in simulation mode
+        self._view_dropdown = None
+        self._mode_listeners = []
+        self.sim_inputs_page = None
 
         self.root = tk.Tk()
         self.root.title("SPEX Rover Basestation Control")
@@ -107,7 +111,14 @@ class Display:
             self._snapshot = snapshot
 
     def run(self, should_quit):
-        self.root.after(100, self._refresh)
+        def _check_quit():
+            if should_quit():
+                self.root.quit()
+            else:
+                self.root.after(REFRESH_PERIOD_MS, _check_quit)
+
+        self.root.after(REFRESH_PERIOD_MS, _check_quit)
+        self.root.after(REFRESH_PERIOD_MS, self._refresh)
         self.root.mainloop()
 
     def quit(self):
@@ -121,129 +132,139 @@ class Display:
     # ------------------------------------------------------------------
 
     def _build_ui(self):
-        main = ttk.Frame(self.root, padding=8)
-        main.grid(row=0, column=0, sticky="nsew")
+        # Imported here so the headless display never needs tkinter.
+        from basestation.pages.arm_page import ArmPage
+        from basestation.pages.spectrometer_page import SpectrometerPage
+        from basestation.pages.telemetry_page import TelemetryPage
+
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
-        main.columnconfigure(0, weight=1)
-        main.rowconfigure(1, weight=1)
 
-        if self.simulation:
-            self._build_sim_banner(main)
+        notebook = ttk.Notebook(self.root)
+        notebook.grid(row=0, column=0, sticky="nsew")
+        self.notebook = notebook
+        self._build_page_status_pill()
 
-        content = ttk.Frame(main)
-        content.grid(row=1, column=0, sticky="nsew")
-        content.columnconfigure(1, weight=1)
-        content.rowconfigure(0, weight=1)
-        self._build_sidebar(content)
-        self._build_panels(content)
+        self.basestation_page = BasestationPage(notebook, self)
+        notebook.add(self.basestation_page.frame, text="Basestation")
+        self.arm_page = ArmPage(notebook)
+        notebook.add(self.arm_page.frame, text="Arm")
+        self.life_page = LifeDetectionPage(notebook)
+        notebook.add(self.life_page.frame, text="Life Detection")
+        self._life_tab = str(self.life_page.frame)
+        self.spectrometer = SpectrometerPage(notebook)
+        notebook.add(self.spectrometer.frame, text="Spectrometer")
+        self._spectrometer_tab = str(self.spectrometer.frame)
+        self.telemetry_page = TelemetryPage(notebook)
+        notebook.add(self.telemetry_page.frame, text="Telemetry")
+        if self.with_sim_inputs:
+            self.sim_inputs_page = SimInputsPage(notebook)
+            notebook.add(self.sim_inputs_page.frame, text="Sim Inputs")
 
-    def _build_sim_banner(self, parent):
-        banner = tk.Frame(parent, background="#d22")
-        banner.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        banner.columnconfigure(0, weight=1)
-        tk.Label(banner, text="SIMULATION MODE", background="#d22",
-                 foreground="white", font=("Arial", 16, "bold"), pady=12,
-                 ).grid(row=0, column=0, sticky="w", padx=16)
-        self._view_var = tk.StringVar(value=MODULE_LABELS["nothing"])
-        dropdown = ttk.Combobox(banner, textvariable=self._view_var,
-                                values=list(MODULE_LABELS.values()),
-                                state="readonly", width=18)
-        dropdown.grid(row=0, column=1, padx=12)
-        dropdown.bind("<<ComboboxSelected>>", self._on_view_selected)
+        # PageUp/PageDown are global: they cycle every basestation page,
+        # including from inside the input panels.  In Arm mode they no
+        # longer jog the elbow; the SpaceMouse and Left/Right still do.
+        self.root.bind_all(
+            "<Prior>", lambda event: self._on_page_key(event, -1))
+        self.root.bind_all(
+            "<Next>", lambda event: self._on_page_key(event, 1))
+        notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
-    def _build_sidebar(self, parent):
-        sidebar = ttk.Frame(parent, padding=4, width=SIDEBAR_WIDTH)
-        sidebar.grid(row=0, column=0, sticky="ns")
-        sidebar.grid_propagate(False)
+    def _build_page_status_pill(self):
+        """Rover-status pill at the right edge of the tab strip."""
+        background = ttk.Style(self.root).lookup(
+            "TNotebook", "background") or self.root.cget("background")
+        self.page_status = tk.Canvas(
+            self.notebook, width=PAGE_STATUS_WIDTH,
+            height=PAGE_STATUS_HEIGHT, background=background,
+            highlightthickness=0, borderwidth=0)
+        self.page_status.place(relx=1.0, x=-10, y=3, anchor="ne")
+        self._page_status_shape = self._rounded_rect(
+            self.page_status, 1, 1, PAGE_STATUS_WIDTH - 1,
+            PAGE_STATUS_HEIGHT - 1, PAGE_STATUS_RADIUS, fill=RED)
+        self._page_status_text = self.page_status.create_text(
+            PAGE_STATUS_WIDTH / 2, PAGE_STATUS_HEIGHT / 2,
+            text=STATUS_NOT_CONNECTED, fill="#ffffff",
+            font=("Arial", 8, "bold"))
 
-        self._indicators = {}
-        self._indicator_labels = {}
-        row = 0
-        for name, with_label in (("Rover Status", True),
-                                 ("Arm Toggle", False),
-                                 ("Life Toggle", False), ("Reverse", False)):
-            row = self._add_indicator(sidebar, row, name, with_label)
+    @staticmethod
+    def _rounded_rect(canvas, x0, y0, x1, y1, radius, **kwargs):
+        """Draw a rounded rectangle as a smoothed polygon."""
+        r = radius
+        return canvas.create_polygon(
+            x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r,
+            x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
+            x0, y1, x0, y1 - r, x0, y0 + r, x0, y0,
+            smooth=True, splinesteps=12, **kwargs)
 
-        speeds = [(percent, f"{percent}%") for percent in self._drive_speeds]
-        row, self.speed_boxes = self._add_bar(
-            sidebar, row, "Drive Speed", speeds, INDICATOR_SIZE // 2)
-        modes = [(value, name.removeprefix("auto_").capitalize())
-                 for value, name in self._auto_modes.items()]
-        row, self.mode_boxes = self._add_bar(
-            sidebar, row, "Control Mode", modes, INDICATOR_SIZE)
+    def _set_page_status(self, text, color):
+        """Update the tab-strip pill text and color."""
+        if getattr(self, "page_status", None) is None:
+            return
+        foreground = "#000000" if color == YELLOW else "#ffffff"
+        self.page_status.itemconfig(self._page_status_shape, fill=color)
+        self.page_status.itemconfig(
+            self._page_status_text, text=text, fill=foreground)
 
-        self.comm_label = ttk.Label(sidebar, text="-", justify="left")
-        self.comm_label.grid(row=row, column=0, sticky="w")
-        self.updates_label = ttk.Label(sidebar, text="Updates: 0")
-        self.updates_label.grid(row=row + 1, column=0, sticky="w")
+    def _switch_page(self, delta):
+        """Cycle notebook pages with PageUp (-1) / PageDown (+1)."""
+        tabs = self.notebook.tabs()
+        if not tabs:
+            return "break"
+        current = self.notebook.index(self.notebook.select())
+        self.notebook.select(tabs[(current + delta) % len(tabs)])
+        return "break"
 
-    def _add_indicator(self, parent, row, name, with_label):
-        frame = ttk.Frame(parent)
-        frame.grid(row=row, column=0, sticky="ew", pady=1)
-        frame.columnconfigure(0, weight=1)
-        ttk.Label(frame, text=name, font=("Arial", 11, "bold")).grid(
-            row=0, column=0, sticky="w")
-        box = tk.Frame(frame, width=INDICATOR_SIZE, height=INDICATOR_SIZE,
-                       background=RED, highlightthickness=1,
-                       highlightbackground=GRAY)
-        box.grid(row=0, column=1, sticky="e", padx=(8, 0))
-        box.grid_propagate(False)
-        self._indicators[name] = box
-        if with_label:
-            label = ttk.Label(frame, text="", font=("Arial", 9))
-            label.grid(row=1, column=0, columnspan=2, sticky="w")
-            self._indicator_labels[name] = label
-        ttk.Separator(parent).grid(row=row + 1, column=0, sticky="ew", pady=2)
-        return row + 2
+    def _on_page_key(self, event, delta):
+        """PageUp/PageDown cycle pages; Shift+them cycles Life panels."""
+        if event.state & 0x0001 and self._module_view == "life":
+            self._cycle_life_panel(delta)
+            return "break"
+        return self._switch_page(delta)
 
-    def _add_bar(self, parent, row, title, choices, height):
-        ttk.Label(parent, text=title, font=("Arial", 11, "bold")).grid(
-            row=row, column=0, sticky="w", pady=(2, 0))
-        bar = ttk.Frame(parent)
-        bar.grid(row=row + 1, column=0, sticky="w", pady=(2, 0))
-        boxes = {}
-        for column, (value, label) in enumerate(choices):
-            boxes[value] = self._add_choice(bar, column, label, height)
-        ttk.Separator(parent).grid(row=row + 2, column=0, sticky="ew", pady=2)
-        return row + 3, boxes
+    def _cycle_life_panel(self, delta):
+        index = LIFE_PANEL_KEYS.index(self._life_panel_key)
+        self._life_panel_key = LIFE_PANEL_KEYS[
+            (index + delta) % len(LIFE_PANEL_KEYS)]
+        self._show_main_module_panel()
 
-    def _add_choice(self, parent, column, text, height):
-        parent.columnconfigure(column, weight=1, uniform="choices")
-        frame = ttk.Frame(parent)
-        frame.grid(row=0, column=column, sticky="ew", pady=1)
-        frame.columnconfigure(0, weight=1)
-        box = tk.Frame(frame, width=INDICATOR_SIZE, height=height,
-                       background=GRAY, highlightthickness=1,
-                       highlightbackground=GRAY)
-        box.grid(row=0, column=0, padx=2)
-        box.grid_propagate(False)
-        ttk.Label(frame, text=text).grid(row=1, column=0)
-        return box
+    def _on_tab_changed(self, _event):
+        selected = self.notebook.select()
+        if selected == self._life_tab:
+            self.life_page.refresh()
+        elif selected == self._spectrometer_tab:
+            # The canvas has its real size only after the tab is mapped.
+            self.spectrometer.frame.after_idle(self.spectrometer.refresh)
 
-    def _build_panels(self, parent):
-        panels = ttk.Frame(parent)
-        panels.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-        panels.columnconfigure(0, weight=2)
-        panels.columnconfigure(1, weight=4)
-        panels.rowconfigure(0, weight=1)
+    def _main_module_panel_key(self):
+        if self._module_view == "life":
+            return self._life_panel_key
+        if self._module_view in ("arm", "auto"):
+            return self._module_view
+        return None
 
-        self.devices_text = self._text_panel(panels, "Input Devices", 0)
-        self.module_frame, self.module_text = self._text_panel(
-            panels, "Module Info", 1, return_frame=True)
+    def _show_main_module_panel(self):
+        """Show the current module panel, or the waiting placeholder."""
+        key = self._main_module_panel_key()
+        if key == self._visible_module_panel:
+            if key is None:
+                self._set_placeholder_text()
+            return
+        self._visible_module_panel = key
+        for name, panel in self._module_panels.items():
+            if name == key:
+                panel.frame.grid()
+            else:
+                panel.frame.grid_remove()
+        if key is None:
+            self._set_placeholder_text()
+            self._module_placeholder.grid()
+        else:
+            self._module_placeholder.grid_remove()
 
-    def _text_panel(self, parent, title, column, return_frame=False):
-        frame = ttk.LabelFrame(parent, text=title, padding=8)
-        frame.grid(row=0, column=column, sticky="nsew",
-                   padx=(0, 8) if column == 0 else 0)
-        frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(0, weight=1)
-        text = tk.Text(frame, height=24, width=40, wrap="word", state="disabled")
-        scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
-        text.configure(yscrollcommand=scroll.set)
-        text.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
-        return (frame, text) if return_frame else text
+    def _set_placeholder_text(self):
+        self._module_placeholder.config(
+            text="Waiting for rover telemetry...")
 
     # ------------------------------------------------------------------
     # Redraw (tkinter main thread)
@@ -254,135 +275,124 @@ class Display:
             snap = self._snapshot
         try:
             now = time.time()
-            received_at = snap.get("telemetry", {}).get("_received_at")
-            if received_at is None:
-                received_at = now if self.simulation else self._started_at
-            if now - received_at >= TELEMETRY_TIMEOUT:
+            telemetry = snap.get("telemetry", {})
+            if telemetry_stale(telemetry, now):
                 self._reset_display()
             elif snap:
-                self._draw_sidebar(snap)
-                self._set_text(self.devices_text, self._devices_content(snap))
-                self._draw_module_panel(snap.get("telemetry", {}))
+                self._draw_status(snap)
+                self._pick_module_view(telemetry)
+                self._draw_panels(telemetry, snap)
+                self._show_main_module_panel()
+                self.arm_page.update(telemetry, snap)
+                self.life_page.update(snap)
+                self.spectrometer.update(telemetry)
+                self.telemetry_page.update(telemetry)
         except Exception:
             log.exception("GUI refresh error")
-        self.root.after(100, self._refresh)
+        self.root.after(REFRESH_PERIOD_MS, self._refresh)
 
     def _reset_display(self):
-        for box in self._indicators.values():
-            box.config(background=RED)
-        for label in self._indicator_labels.values():
-            label.config(text="")
-        for boxes in (self.speed_boxes, self.mode_boxes):
-            for box in boxes.values():
-                box.config(background=GRAY)
-        self.comm_label.config(text="-")
-        self.updates_label.config(text="Updates: 0")
-        self.module_frame.config(text="Module Info")
+        """Clear the rover-derived status and module panels on stale data.
+
+        The input-device text box keeps its last content because it
+        describes local basestation state and is still useful when the
+        rover has gone quiet.
+        """
+        text, color = self.status_panel.reset()
+        self._set_page_status(text, color)
+        for panel in getattr(self, "_module_panels", {}).values():
+            panel.reset()
+        page = getattr(self, "arm_page", None)
+        if page is not None:
+            page.clear()
+        page = getattr(self, "life_page", None)
+        if page is not None:
+            page.clear()
+        page = getattr(self, "spectrometer", None)
+        if page is not None:
+            page.clear()
+        page = getattr(self, "telemetry_page", None)
+        if page is not None:
+            page.clear()
         self._module_view = "nothing"
-        self._view_override = None
-        if self.simulation:
-            self._view_var.set(MODULE_LABELS["nothing"])
+        self._show_main_module_panel()
+        if not self.simulation:
+            self._view_override = None
+        if self.simulation and getattr(self, "_view_dropdown", None) is not None:
+            # Keep the operator's simulation selection across a telemetry
+            # gap or a Gazebo restart instead of snapping back to None.
+            self._view_var.set(
+                MODULE_LABELS[self._view_override or "nothing"])
 
-    def _draw_sidebar(self, snap):
+    def _draw_status(self, snap):
+        """Refresh the sidebar and mirror its status on the tab pill."""
         telemetry = snap.get("telemetry", {})
-        for percent, box in self.speed_boxes.items():
-            box.config(background=BLUE if percent <= snap["drive_speed"] else GRAY)
-        self._set_indicator("Reverse", snap.get("reverse"))
+        text, color = self.status_panel.update(telemetry, snap)
+        self._set_page_status(text, color)
 
-        confirmed_mode = telemetry.get("control_mode")
-        for value, box in self.mode_boxes.items():
-            color = GRAY
-            if value == confirmed_mode:
-                color = GREEN
-            elif value == snap["auto_state"]:
-                color = BLUE
-            box.config(background=color)
-
-        self._set_indicator("Arm Toggle", telemetry.get("arm_enabled"))
-        self._set_indicator("Life Toggle", telemetry.get("life_enabled"))
-
-        if "rover_estop" in telemetry:
-            estopped = bool(telemetry["rover_estop"])
-            self._set_indicator("Rover Status", not estopped)
-            self._indicator_labels["Rover Status"].config(
-                text="ESTOPPED" if estopped else "OK")
-
-        mode = " (SIMULATION)" if snap.get("simulation") else ""
-        self.comm_label.config(text=f"Connected{mode}")
-        self.updates_label.config(text=f"Updates: {snap.get('updates', 0)}")
-
-    def _set_indicator(self, name, on, on_color=GREEN):
-        self._indicators[name].configure(background=on_color if on else RED)
-
-    def _devices_content(self, snap):
-        lines = []
-        states = snap.get("states", {})
-        for info in snap.get("devices", {}).values():
-            lines.append(f"{info['name']}:")
-            for signal, value in states.get(info["type"], {}).items():
-                lines.append(f"    {signal}: {value}")
-            lines.append("")
-        if snap.get("spacemouse") is not None:
-            lines.append("SpaceMouse:")
-            lines += [f"    {axis}: {value}"
-                      for axis, value in snap["spacemouse"].items()]
-            lines.append("")
-        if snap.get("keyboard") is not None:  # shown only while connected (#25)
-            lines.append("Keyboard (Life Detection):")
-            for signal, state in snap["keyboard"].items():
-                key = Keyboard.key_for(signal).upper()
-                lines.append(f"    [{key}] {signal}: {KEY_STATE_LABELS[state]}")
-            lines.append("")
-        return "\n".join(lines) if lines else "No input devices connected\n"
-
-    def _draw_module_panel(self, telemetry):
-        view = self._pick_module_view(telemetry)
-        label = MODULE_LABELS[view]
-        self.module_frame.config(text=f"{label} Module")
-        if view == "nothing":
-            self._set_text(self.module_text, "")
-            return
-        rows = [f"{key}: {value}" for key, value in telemetry.items()
-                if key in MODULE_SIGNALS[view]]
-        body = "\n".join(rows) if rows else "Waiting for module data..."
-        header = f"{label} Data ({self._freshness(telemetry)}):"
-        self._set_text(self.module_text, f"{header}\n\n{body}\n")
+    def _draw_panels(self, telemetry, snap):
+        """Refresh the Inputs panel and every selectable module panel."""
+        try:
+            self.inputs_panel.update(
+                telemetry, snap, module_view=self._module_view)
+        except Exception:
+            log.exception("Inputs panel refresh error")
+        for key, panel in self._module_panels.items():
+            try:
+                panel.update(telemetry, snap, module_view=self._module_view)
+            except Exception:
+                log.exception("%s panel refresh error", key)
 
     def _pick_module_view(self, telemetry):
         if self.simulation and self._view_override:
-            return self._view_override
-        # Follow whichever subsystem the rover reports as enabled
+            self._set_module_view(self._view_override)
+            return self._module_view
+        # Follow whichever subsystem the rover reports as enabled.
         for view, key in (("arm", "arm_enabled"), ("auto", "auto_enabled"),
                           ("life", "life_enabled")):
             if telemetry.get(key):
-                self._module_view = view
-                break
+                self._set_module_view(view)
+                return self._module_view
+        # An E-STOP clears the live enable levels while the module's own
+        # telemetry keeps streaming.  Keep the last module on screen so its
+        # data stays visible; the sidebar already shows the stopped state.
+        if telemetry.get("rover_estop") and self._module_view != "nothing":
+            return self._module_view
+        self._set_module_view("nothing")
         return self._module_view
+
+    def _set_module_view(self, view):
+        if self._module_view == view:
+            return
+        if view != "arm":
+            # Drop the arm panel's local toggle latches so returning to Arm
+            # resynchronizes from live telemetry instead of stale edges.
+            panel = getattr(self, "arm_panel", None)
+            if panel is not None:
+                panel.reset()
+        self._module_view = view
+        self._show_main_module_panel()
+        if self.simulation and self._view_dropdown is not None:
+            self._view_var.set(MODULE_LABELS[view])
+        for listener in tuple(self._mode_listeners):
+            try:
+                listener(view)
+            except Exception:
+                log.exception("Mode listener failed")
+
+    def set_mode_from_control(self, mode):
+        """Follow a mode change made outside this display (Gazebo/sim)."""
+        self._set_module_view(mode)
+
+    def add_mode_listener(self, listener):
+        if listener not in self._mode_listeners:
+            self._mode_listeners.append(listener)
+            listener(self._module_view)
 
     def _on_view_selected(self, _event):
         selected = self._view_var.get()
         self._view_override = next(
             (key for key, label in MODULE_LABELS.items() if label == selected),
             None)
-
-    @staticmethod
-    def _freshness(telemetry):
-        received_at = telemetry.get("_received_at")
-        if not isinstance(received_at, (int, float)):
-            return "no packets yet"
-        age = max(0.0, time.time() - received_at)
-        stamp = time.strftime("%H:%M:%S", time.localtime(received_at))
-        return f"last packet {stamp} (live)" if age < 1.0 else \
-               f"last packet {stamp} ({age:.1f}s ago)"
-
-    def _set_text(self, widget, content):
-        """Rewrite a text widget only when content changed, keeping scroll."""
-        if getattr(widget, "_last_content", None) == content:
-            return
-        widget._last_content = content
-        scroll = widget.yview()
-        widget.config(state="normal")
-        widget.delete("1.0", "end")
-        widget.insert("end", content)
-        widget.config(state="disabled")
-        widget.yview_moveto(scroll[0])
+        if self._view_override:
+            self._set_module_view(self._view_override)
