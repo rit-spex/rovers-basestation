@@ -2,14 +2,14 @@
 
 import time
 
-from basestation.gui_arm_elements import (ArmPanel, OPTION_COLUMN_WIDTH,
-                                          arm_keyboard_lines,
-                                          arm_pose_lines, teleop_active,
-                                          text_table)
+from basestation.panels.arm import (ArmRenderer, OPTION_COLUMN_WIDTH,
+                                    arm_pose_lines, teleop_active)
+from basestation.panels.base import text_table
+from basestation.panels.inputs import arm_keyboard_lines
 
 
 class FakeText:
-    """The parts of a tkinter Text widget that ArmPanel touches."""
+    """The parts of a tkinter Text widget that ArmRenderer touches."""
 
     def __init__(self):
         self.parts = []
@@ -148,7 +148,7 @@ def _joint_line(text, number):
 
 def test_arm_panel_stays_visible_when_arm_is_disabled():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(arm_enabled=False), {})
 
     text = widget.text()
@@ -160,7 +160,7 @@ def test_arm_panel_stays_visible_when_arm_is_disabled():
 
 def test_arm_panel_stays_visible_while_estopped():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(rover_estop=True), {})
 
     text = widget.text()
@@ -171,7 +171,7 @@ def test_arm_panel_stays_visible_while_estopped():
 
 def test_arm_panel_clears_when_joint_feedback_is_missing():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     telemetry = live_telemetry()
     telemetry.pop("elbow_position")
     panel.draw(telemetry, {})
@@ -184,7 +184,7 @@ def test_arm_panel_clears_when_joint_feedback_is_missing():
 
 def test_arm_panel_redraws_after_enable_state_changes():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(arm_enabled=False), {})
     assert "Arm disabled: outputs inhibited" in widget.text()
 
@@ -196,7 +196,7 @@ def test_arm_panel_redraws_after_enable_state_changes():
 
 def test_arm_panel_reads_out_rest_action():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(
         live_telemetry(locked_joints=0b11111),
         {"arm_keyboard": {"rest": True}})
@@ -210,7 +210,7 @@ def test_arm_panel_reads_out_rest_action():
 
 def test_arm_panel_groups_follow_requested_order():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(), {})
     text = widget.text()
     assert "KEY   OPTION" not in text
@@ -227,7 +227,7 @@ def test_arm_panel_groups_follow_requested_order():
 
 def test_arm_panel_shows_typing_calibration_and_cobot_modes():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
 
     panel.draw(live_telemetry(), {})
     assert chip_tag(widget, "[C] Cobot") == ("option_off",)
@@ -255,7 +255,7 @@ def test_arm_panel_shows_typing_calibration_and_cobot_modes():
 
 def test_arm_panel_reads_out_zenith_as_an_action():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(arm_flags=1 << 7), {})
     text = widget.text()
     assert text.index("Actions") < text.index("[Z] Zenith")
@@ -264,7 +264,7 @@ def test_arm_panel_reads_out_zenith_as_an_action():
 
 def test_arm_panel_numbers_joint_rows():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(
         arm_base_position=1234, gripper_position=2500), {})
     text = widget.text()
@@ -277,10 +277,10 @@ def test_arm_panel_numbers_joint_rows():
 def test_arm_panel_moving_column_tracks_recent_changes(monkeypatch):
     clock = {"now": 100.0}
     monkeypatch.setattr(
-        "basestation.gui_arm_elements.time.monotonic",
+        "basestation.panels.arm.time.monotonic",
         lambda: clock["now"])
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(arm_base_position=0), {})
     assert _joint_line(widget.text(), 1).endswith("[ ]")
 
@@ -296,7 +296,7 @@ def test_arm_panel_moving_column_tracks_recent_changes(monkeypatch):
 
 def test_arm_panel_draws_two_colored_options_per_line():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(), {})
     text = widget.text()
     lines = text.splitlines()
@@ -317,14 +317,14 @@ def test_arm_panel_draws_two_colored_options_per_line():
 
 def test_action_key_turns_green_while_changing():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(), {"arm_keyboard": {"zenith": True}})
     assert chip_tag(widget, "[Z] Zenith") == ("option_on",)
 
 
 def test_option_dividers_line_up_across_groups():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(), {})
     columns = {
         line.index("|")
@@ -336,7 +336,7 @@ def test_option_dividers_line_up_across_groups():
 
 def test_option_background_fills_the_column():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(), {})
     cells = [
         text for text, tags in widget.runs
@@ -348,7 +348,7 @@ def test_option_background_fills_the_column():
 
 def test_target_lock_and_solenoid_keys():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(), {})
     text = widget.text()
     assert "[I] Pos Lock" in text
@@ -358,7 +358,7 @@ def test_target_lock_and_solenoid_keys():
 
 def test_toggle_chip_stays_green_after_release():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(), {})
     assert chip_tag(widget, "[P] Planar") == ("option_off",)
 
@@ -375,7 +375,7 @@ def test_toggle_chip_stays_green_after_release():
 
 def test_toggle_syncs_from_telemetry():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(arm_flags=1 << 3), {})
     assert chip_tag(widget, "[P] Planar") == ("option_on",)
     panel.draw(live_telemetry(arm_flags=0), {})
@@ -384,7 +384,7 @@ def test_toggle_syncs_from_telemetry():
 
 def test_joint_rows_stay_aligned_on_the_gripper_line():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(gripper_position=2500), {})
     rows = [line for line in widget.text().splitlines()
             if line[:2].strip().isdigit()]
@@ -394,7 +394,7 @@ def test_joint_rows_stay_aligned_on_the_gripper_line():
 
 def test_arm_panel_drops_status_line_and_puts_pose_last():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(arm_flags=1 << 7), {})
     text = widget.text()
     assert "STATUS" not in text
@@ -405,7 +405,7 @@ def test_arm_panel_drops_status_line_and_puts_pose_last():
 
 def test_error_banner_prefers_actual_rejection_reason():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(
         arm_error_code=23,
         arm_error_seq=1,
@@ -417,7 +417,7 @@ def test_error_banner_prefers_actual_rejection_reason():
 
 def test_error_banner_shows_text_then_expires():
     widget = FakeText()
-    panel = ArmPanel(widget)
+    panel = ArmRenderer(widget)
     panel.draw(live_telemetry(arm_error_code=1, arm_error_arg=5,
                               arm_error_seq=1), {})
     assert "Octant 5 requires Planar" in widget.text()

@@ -83,10 +83,9 @@ Gazebo includes a **Simulation Control** panel directly in the Gazebo window
   backdriven pose.
 
 The simulation banner has the module mode selector: **None**, **Arm**,
-**Life Detection**, and **Autonomous**. The selected mode controls which
-module panel is shown. Keyboard bindings follow the mode: Life Detection
-shows the life keys, and Arm shows the arm bindings in both
-the Input Devices panel and the simulated keyboard tab.
+**Life Detection**, and **Autonomous**. Keyboard bindings follow the mode:
+Life Detection shows the life keys, and Arm shows the arm bindings in both
+the panel view and the simulated keyboard tab.
 
 The robot hardware configuration itself is a Gazebo setting, not a
 basestation setting. Launch the rover stack with `robot_config` (see the
@@ -257,36 +256,48 @@ is reachable it falls back to the headless display automatically.
 | keyboard Left / Right | jog the arm base (Arm mode) |
 | keyboard Up / Down | drive the gripper (Arm mode) |
 | keyboard PageUp / PageDown | previous / next basestation page (every mode) |
+| keyboard Shift+PageUp / Shift+PageDown | previous / next module panel (Life Detection mode) |
 | SpaceMouse | 6DOF arm control |
 
 ### Spectrometer page
 
-The **Spectrometer** tab plots the rover's downsampled spectrometer sweep
-and shows the three tallest interior local maxima. Peaks are ranked by
-their own height, not by absolute intensity, so a bright background does
-not hide smaller features. PageUp/PageDown cycle the notebook pages in
-every mode.
+The **Spectrometer** tab puts the Spectrometer panel on the left and the
+spectrum plot in the right two thirds. The panel contains the top-three
+local maxima plus the spectrometer state/result/peak summary. Peaks are
+ranked by their own height, not by absolute intensity, so a bright
+background does not hide smaller features. The area under the curve is
+filled in approximate visible-spectrum colors based on each wavelength.
+PageUp/PageDown cycle the notebook pages in every mode.
 
 The sweep arrives in the `spectrum` telemetry message. `start_nm` and
 `step_nm` define the wavelength axis, and `counts_0` through `counts_63`
 carry 0-255 intensity samples. The page shows a waiting message until the
 first complete sweep arrives.
 
-### Life Detection page
+### Basestation panels and Life Detection page
 
-The **Life Detection** tab splits the module controls into three columns:
+A status pill at the right edge of the notebook tab strip shows the rover
+state: red *Not Connected*, yellow *E-Stopped*, and green *Ready*.
 
-- **Left - Scoopers / Auger** - action key chips followed by one merged
-  ITEM/VALUE/UNITS table for scoop angles, auger/wiper values, and limit
-  switches.
-- **Middle - Reservoir / Pumps** - pump key chips, a compact eight-pump
-  output table, and a compact eight-temperature table.
-- **Right - Carousel / Environment** - carousel/heater/spectrometer key
-  chips followed by one merged ITEM/VALUE/UNITS table for carousel position,
-  environment sensors, and spectrometer state.
+The Basestation tab keeps the detailed module panel beside the Inputs
+panel. The module panel follows the selected mode (Arm, Autonomous, or
+Life Detection); in Arm mode it shows the joint/pose table and arm
+controls. In Life Detection mode, **Shift+PageUp** / **Shift+PageDown**
+cycle the module panel through:
 
-Key chips are green while their key is held. The Basestation tab's Module
-Info panel points to this page instead of duplicating its tables.
+- **Life Scooper** - scooper, lift, auger, and wiper key chips plus the
+  scoop/auger/wheel angle table.
+- **Life Carousel** - carousel controls and the carousel/environment
+  ITEM/VALUE/UNITS table.
+- **Life Reservoir** - pump/stepper key chips, the compact eight-pump
+  output table, and the eight-temperature table.
+
+The **Life Detection** tab remains as a three-column page built from the
+same panel modules: Scoopers/Auger, Reservoir/Pumps, and
+Carousel/Environment. The Spectrometer panel lives only on the
+Spectrometer page.
+
+Key chips are green while their key is held.
 
 - **PUMPS** - full/zero output for DC pumps 1-8. Hold number keys `1`-`8`
   to run a pump at 100%; release to drop it to 0%. Keys `9` and `0` run
@@ -344,7 +355,7 @@ does not shorten it.
 The Gazebo rover stack takes a `robot_config` launch argument (`drivebase`,
 `arm_drivebase`, or `life_drivebase`) and reports it over telemetry.
 
-The Arm Module panel has an **ERROR** row that shows the last arm command
+The Arm panel has an **ERROR** row that shows the last arm command
 rejection, such as `Octant 5 requires Planar - press P` or `Planar needs the
 base within +/-5 deg`. The rover sends the error code and argument in the
 `arm_status` telemetry message; the basestation renders the text. The banner
@@ -364,13 +375,23 @@ basestation/
   spacemouse.py  SpaceMouse HID reader
   spacemouse_lcd.py  SpacePilot LCD driver (ctypes + Pillow)
   keyboard.py    life/arm keys with press states
-  simulated_input_devices.py  simulated controllers + panel (--sim-inputs)
+  simulated_input_devices.py  simulated controllers + UDP control
+                             (--sim-inputs)
   arm_view/      standalone 3D renderer (not wired into the app)
   comms.py       XBee/UDP link, dedup, telemetry decode
   gui.py         tkinter GUI + headless fallback
-  gui_arm_elements.py  Arm panel: joint table, pose, modes, errors
-  gui_life_elements.py Life page: scooper/carousel/pump/env tables + keys
-  gui_spectrometer.py  Spectrometer plot + top local-maximum readouts
+  panels/        vertical info panels, one self-contained module each:
+                 base.py, status.py, inputs.py, arm.py, autonomous.py,
+                 life_base.py, life_render.py,
+                 life_scooper.py, life_carousel.py, life_reservoir.py,
+                 spectrometer.py, spectrum_data.py
+                 (each panel owns its own display logic; base.py
+                  holds the shared Text lifecycle/table/action helpers)
+  pages/         notebook pages that arrange multiple panels side by side:
+                 basestation_page.py (sidebar + module panels),
+                 life_page.py (three Life columns),
+                 spectrometer_page.py (Spectrometer panel + plot),
+                 sim_inputs_page.py (on-screen simulation controls)
   protocol.py    shared rovers-protocol import shim
 tools/           debug_gamepad.py, gps_reader.py, spacemouse_lcd.py,
                  setup_spacemouse_lcd.sh

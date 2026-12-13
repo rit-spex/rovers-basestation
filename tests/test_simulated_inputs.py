@@ -2,8 +2,9 @@
 
 from types import SimpleNamespace
 
+from basestation.pages.sim_inputs_page import SimulatorWindow
 from basestation.simulated_input_devices import (SimGamepads, SimKeyboard,
-                                                 SimSpaceMouse, SimulatorWindow,
+                                                 SimSpaceMouse,
                                                  SimulatedInputs)
 from basestation.spacemouse import SpaceMouse
 

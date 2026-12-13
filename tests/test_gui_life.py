@@ -1,11 +1,12 @@
 """Life Detection panel tables, pump keys, and protocol fields."""
 
-from types import SimpleNamespace
-
-from basestation.gui import Display
-from basestation.gui_life_elements import (LIFE_TELEMETRY_KEYS, LifePanel,
-                                           STATUS_WAITING, life_ready,
-                                           life_status_text, pump_is_on)
+from basestation.panels.life_carousel import LifeCarouselPanel
+from basestation.panels.life_base import (LIFE_TELEMETRY_KEYS,
+                                         STATUS_WAITING, life_ready,
+                                         life_status_text, pump_is_on,
+                                         spec_result_label)
+from basestation.panels.life_reservoir import LifeReservoirPanel
+from basestation.panels.life_scooper import LifeScooperPanel
 from basestation.keyboard import (LIFE_ACTIONS, LIFE_KEY_MAP, HELD,
                                   JUST_PRESSED, JUST_RELEASED, NOT_PRESSED,
                                   Keyboard)
@@ -47,6 +48,13 @@ class FakeText:
         pass
 
 
+def _render(panel_class, telemetry, active=None):
+    widget = FakeText()
+    panel = object.__new__(panel_class)
+    panel.render(widget, telemetry, set(active or ()))
+    return widget
+
+
 def test_number_keys_select_pumps_one_through_ten():
     assert LIFE_KEY_MAP["KEY_1"] == "pump_1_run"
     assert LIFE_KEY_MAP["KEY_9"] == "pump_9_run"
@@ -79,12 +87,21 @@ def test_pump_bitmask_covers_ten_pumps():
     assert not pump_is_on(None, 1)
 
 
+def test_spec_result_codes_render_as_chemistry_labels():
+    assert spec_result_label({"spec_result": 1}) == (
+        "Nile Red: lipid detected")
+    assert spec_result_label({"spec_result": 6}) == (
+        "Biuret: no protein")
+    assert spec_result_label({"spec_result": 0}) == "Unknown"
+    assert spec_result_label({"spec_result": 99}) == "99"
+
+
 def test_life_ready_needs_a_life_packet_not_just_link_time():
     assert not life_ready({"_received_at": 1000.0})
     assert life_ready({"current_cuvette": 1})
 
 
-def test_life_panel_draws_tables_and_action_keys():
+def test_life_panels_render_their_own_tables_and_action_keys():
     telemetry = _telemetry(
         current_cuvette=3,
         auger_lift_height_mm=-120,
@@ -92,70 +109,25 @@ def test_life_panel_draws_tables_and_action_keys():
         pump_bitmask=(1 << 0) | (1 << 9),
         pump_duty=100,
         humidity_pct=55,
-        spec_peak_nm=612,
-        spec_peak_counts=900,
     )
-    widget = FakeText()
-    panel = LifePanel(widget)
-    panel.draw(telemetry, {"keyboard": {"pump_10_run": HELD,
-                                        "auger_fwd": JUST_PRESSED}})
+    active = {"pump_10_run", "auger_fwd"}
+    scooper = _render(LifeScooperPanel, telemetry, active).content
+    reservoir = _render(LifeReservoirPanel, telemetry, active).content
+    carousel = _render(LifeCarouselPanel, telemetry, active).content
 
-    assert "ACTIONS" in widget.content
-    assert "SCOOPERS / AUGER" in widget.content
-    assert "RESERVOIR / PUMPS 1-8 (%)" in widget.content
-    assert "TEMPERATURES (F)" in widget.content
-    assert "CAROUSEL / ENV / SPEC" in widget.content
-    assert "|1-4|100" in widget.content
-    assert "[0] Stepper 2" in widget.content
-    assert "[E] Auger +" in widget.content
-    assert "| UNITS |" in widget.content
-    assert "deg" in widget.content and "mm" in widget.content
-    assert "612" in widget.content and "nm" in widget.content
-    assert "LIFE TELEMETRY: LIVE" in widget.content
+    assert "SCOOPERS / AUGER" in scooper
+    assert "[E] Auger +" in scooper
+    assert "| UNITS |" in scooper
+    assert "deg" in scooper and "mm" in scooper
 
+    assert "RESERVOIR / PUMPS 1-8 (%)" in reservoir
+    assert "TEMPERATURES (F)" in reservoir
+    assert "|1-4|100" in reservoir
+    assert "[0] Stepper 2" in reservoir
 
-def test_life_page_columns_split_scoopers_reservoir_and_carousel():
-    telemetry = _telemetry(current_cuvette=3, spec_peak_nm=612)
-    left_widget = FakeText()
-    middle_widget = FakeText()
-    right_widget = FakeText()
-    LifePanel(left_widget, section="left").draw(telemetry, {})
-    LifePanel(middle_widget, section="middle").draw(telemetry, {})
-    LifePanel(right_widget, section="right").draw(telemetry, {})
-
-    assert "ACTIONS" in left_widget.content
-    assert "SCOOPERS / AUGER" in left_widget.content
-    assert "Pump 1" not in left_widget.content
-
-    assert "RESERVOIR / PUMPS 1-8 (%)" in middle_widget.content
-    assert "TEMPERATURES (F)" in middle_widget.content
-    assert "Stepper 2" in middle_widget.content
-    assert "CAROUSEL / ENVIRONMENT" not in middle_widget.content
-
-    assert "CAROUSEL / ENV / SPEC" in right_widget.content
-    assert "Stepper 2" not in right_widget.content
-    assert "TEMPERATURES" not in right_widget.content
-    assert "SCOOPERS / AUGER" not in right_widget.content
-    # The two item/value regions remain merged and start below the keys.
-    assert left_widget.content.count("| ITEM") == 1
-    assert middle_widget.content.count("| ITEM") == 0
-    assert right_widget.content.count("| ITEM") == 1
-    assert (left_widget.content.index("ACTIONS")
-            < left_widget.content.index("| ITEM"))
-    assert (right_widget.content.index("ACTIONS")
-            < right_widget.content.index("| ITEM"))
-
-
-def test_main_module_panel_points_to_the_dedicated_page():
-    writes = []
-    display = SimpleNamespace(
-        _pick_module_view=lambda _telemetry: "life",
-        module_frame=SimpleNamespace(config=lambda **_kwargs: None),
-        module_text=object(),
-        _set_text=lambda _widget, content: writes.append(content),
-    )
-    Display._draw_module_panel(display, {"life_enabled": True})
-    assert "Life Detection page" in writes[-1]
+    assert "CAROUSEL / ENVIRONMENT" in carousel
+    assert "Cuvette" in carousel
+    assert "SPECTROMETER" not in carousel
 
 
 def test_life_status_text_reports_stop_and_disabled():
@@ -168,8 +140,10 @@ def test_life_status_text_reports_stop_and_disabled():
 
 def test_life_panel_waits_for_life_telemetry():
     widget = FakeText()
-    panel = LifePanel(widget)
-    panel.draw({"_received_at": 1000.0}, {})
+    panel = object.__new__(LifeScooperPanel)
+    panel.text = widget
+    panel._last_state = None
+    panel._show_not_ready()
     assert "LIFE DETECTION NOT READY" in widget.content
 
 

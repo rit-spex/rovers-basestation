@@ -10,10 +10,11 @@ the rover has not sent telemetry yet."""
 
 from types import SimpleNamespace
 
-from basestation.gui import (GRAY, GREEN, RED, TELEMETRY_TIMEOUT, YELLOW,
-                             STATUS_ESTOPPED, STATUS_NOT_CONNECTED,
-                             STATUS_READY, Display, rover_status_style,
-                             telemetry_stale)
+from basestation.gui import Display, TELEMETRY_TIMEOUT, telemetry_stale
+from basestation.panels.inputs import devices_content, xbox_table
+from basestation.panels.status import (
+    BLUE, GRAY, GREEN, RED, STATUS_ESTOPPED, STATUS_NOT_CONNECTED,
+    STATUS_READY, YELLOW, StatusPanel, rover_status_style)
 from basestation.keyboard import (HELD, JUST_PRESSED, JUST_RELEASED,
                                   NOT_PRESSED)
 
@@ -59,7 +60,7 @@ def _cells(line):
 
 
 def test_xbox_table_shows_scaled_signal_and_raw_sticks():
-    lines = Display._xbox_table({
+    lines = xbox_table({
         "AXIS_LY": 100, "AXIS_RY": 150,
         "A": True, "B": False, "X": False, "Y": True,
         "LEFT_BUMPER": False, "RIGHT_BUMPER": True,
@@ -90,27 +91,17 @@ class FakeWidget:
 
 
 def test_devices_panel_hides_a_disconnected_spacemouse():
-    display = SimpleNamespace(
-        _module_view="nothing",
-        _xbox_table=Display._xbox_table,
-        _spacemouse_table=Display._spacemouse_table,
-    )
-    content = Display._devices_content(
-        display, {"devices": {}, "states": {}, "spacemouse": None})
+    content = devices_content(
+        {"devices": {}, "states": {}, "spacemouse": None})
     assert "SpaceMouse:" not in content
 
-    content = Display._devices_content(
-        display, {"devices": {}, "states": {}, "spacemouse": {"x": 1}})
+    content = devices_content(
+        {"devices": {}, "states": {}, "spacemouse": {"x": 1}})
     assert "SpaceMouse:" in content
 
 
 def test_keyboard_panel_only_shows_keys_in_use_without_actions():
-    display = SimpleNamespace(
-        _module_view="life",
-        _xbox_table=Display._xbox_table,
-        _spacemouse_table=Display._spacemouse_table,
-    )
-    content = Display._devices_content(display, {
+    content = devices_content({
         "devices": {}, "states": {}, "spacemouse": None,
         "keyboard": {
             "pump_1_run": HELD,
@@ -118,7 +109,7 @@ def test_keyboard_panel_only_shows_keys_in_use_without_actions():
             "scooper_arm_1_fwd": NOT_PRESSED,
             "auger_lift_home": JUST_RELEASED,
         },
-    })
+    }, module_view="life")
     assert "Keyboard:" in content
     assert "[1]" in content and "[2]" in content
     # Only the keys, never their actions or signal names.
@@ -127,51 +118,115 @@ def test_keyboard_panel_only_shows_keys_in_use_without_actions():
         assert hidden not in content
 
 
-def test_reset_display_clears_sidebar_and_module_panel():
-    """Stale telemetry must clear rover state but keep local input devices."""
-    text_writes = []
+def test_reset_display_clears_sidebar_and_panels():
+    """Stale telemetry resets rover panels but leaves local input content."""
     resets = []
+    pages_cleared = []
+    shown = []
+    page_status = []
+    status_resets = []
     display = SimpleNamespace(
-        _indicators={"Rover Status": FakeWidget()},
-        _indicator_labels={"Rover Status": FakeWidget("Ready")},
-        speed_boxes={25: FakeWidget()},
-        mode_boxes={0: FakeWidget()},
-        comm_label=FakeWidget("Connected"),
-        updates_label=FakeWidget("Updates: 9"),
+        status_panel=SimpleNamespace(
+            reset=lambda: (status_resets.append(True)
+                           or (STATUS_NOT_CONNECTED, RED))),
         devices_text=FakeWidget("Xbox Wireless Controller:"),
-        module_text=FakeWidget("Arm Module data"),
-        module_frame=FakeWidget("Arm Module"),
         _module_view="arm",
         _view_override="arm",
         simulation=True,
         _view_var=FakeWidget("Arm"),
-        _set_text=lambda widget, content: text_writes.append((widget, content)),
-        arm_panel=SimpleNamespace(reset=lambda: resets.append(True)),
+        _module_panels={
+            "arm": SimpleNamespace(reset=lambda: resets.append("arm")),
+            "scooper": SimpleNamespace(
+                reset=lambda: resets.append("scooper")),
+        },
+        life_page=SimpleNamespace(
+            clear=lambda: pages_cleared.append("life")),
+        spectrometer=SimpleNamespace(
+            clear=lambda: pages_cleared.append("spectrometer")),
+        _show_main_module_panel=lambda: shown.append(True),
+        _set_page_status=lambda text, color: page_status.append(
+            (text, color)),
     )
 
     Display._reset_display(display)
 
-    # Far-left status reset.
-    assert display._indicators["Rover Status"].background == RED
-    assert display._indicator_labels["Rover Status"].cget("text") == (
-        STATUS_NOT_CONNECTED)
-    assert display.speed_boxes[25].background == GRAY
-    assert display.mode_boxes[0].background == GRAY
-    assert display.comm_label.cget("text") == "-"
-    assert display.updates_label.cget("text") == "Updates: 0"
+    assert status_resets == [True]
+    assert page_status == [(STATUS_NOT_CONNECTED, RED)]
 
-    # The rover-derived module panel resets and drops its cached state.
-    assert text_writes == [
-        (display.module_text, "Waiting for rover telemetry...")]
-    assert display.module_frame.cget("text") == "Module Info"
-    assert resets == [True]
-
-    # Local input device content is preserved.
-    assert display.devices_text.cget("text") == "Xbox Wireless Controller:"
+    # Rover panels/pages are reset; Inputs panel content is untouched.
+    assert resets == ["arm", "scooper"]
+    assert pages_cleared == ["life", "spectrometer"]
+    assert shown == [True]
 
     # The simulation dropdown keeps the operator's selection across the gap.
     assert display._view_override == "arm"
     assert display._view_var.cget("text") == "Arm"
+
+
+def test_status_panel_reset_clears_sidebar():
+    panel = object.__new__(StatusPanel)
+    panel._indicators = {
+        "Rover Status": FakeWidget(), "Reverse": FakeWidget()}
+    panel._indicator_labels = {"Rover Status": FakeWidget("Ready")}
+    panel.speed_boxes = {25: FakeWidget()}
+    panel.mode_boxes = {0: FakeWidget()}
+    panel.comm_label = FakeWidget("Connected")
+    panel.updates_label = FakeWidget("Updates: 9")
+
+    assert panel.reset() == (STATUS_NOT_CONNECTED, RED)
+    assert panel._indicators["Rover Status"].background == RED
+    assert panel._indicator_labels["Rover Status"].cget("text") == (
+        STATUS_NOT_CONNECTED)
+    assert panel.speed_boxes[25].background == GRAY
+    assert panel.mode_boxes[0].background == GRAY
+    assert panel.comm_label.cget("text") == "-"
+    assert panel.updates_label.cget("text") == "Updates: 0"
+
+
+def test_status_panel_update_draws_readouts():
+    panel = object.__new__(StatusPanel)
+    panel._indicators = {
+        name: FakeWidget()
+        for name in ("Rover Status", "Arm Toggle", "Life Toggle", "Reverse")}
+    panel._indicator_labels = {"Rover Status": FakeWidget()}
+    panel.speed_boxes = {25: FakeWidget(), 50: FakeWidget()}
+    panel.mode_boxes = {0: FakeWidget(), 1: FakeWidget()}
+    panel.comm_label = FakeWidget()
+    panel.updates_label = FakeWidget()
+    telemetry = {"rover_estop": False, "control_mode": 1,
+                 "arm_enabled": True, "life_enabled": False}
+    snap = {"drive_speed": 25, "reverse": True, "auto_state": 0,
+            "simulation": True, "updates": 7}
+
+    assert panel.update(telemetry, snap) == (STATUS_READY, GREEN)
+    assert panel.speed_boxes[25].background == BLUE
+    assert panel.speed_boxes[50].background == GRAY
+    assert panel.mode_boxes[1].background == GREEN  # confirmed by rover
+    assert panel.mode_boxes[0].background == BLUE   # operator selection
+    assert panel._indicators["Arm Toggle"].background == GREEN
+    assert panel._indicators["Life Toggle"].background == RED
+    assert panel._indicators["Reverse"].background == GREEN
+    assert panel.comm_label.cget("text") == "Connected (SIMULATION)"
+    assert panel.updates_label.cget("text") == "Updates: 7"
+
+
+def test_draw_status_mirrors_rover_status_on_tab_pill():
+    page_status = []
+    display = SimpleNamespace(
+        status_panel=SimpleNamespace(
+            update=lambda telemetry, snap: rover_status_style(telemetry)),
+        _set_page_status=lambda text, color: page_status.append(
+            (text, color)),
+    )
+    base = {"drive_speed": 0, "reverse": False, "auto_state": 0,
+            "simulation": False, "updates": 1}
+    for telemetry, expected_text, expected_color in (
+            ({}, STATUS_NOT_CONNECTED, RED),
+            ({"rover_estop": True}, STATUS_ESTOPPED, YELLOW),
+            ({"rover_estop": False}, STATUS_READY, GREEN)):
+        snap = dict(base, telemetry=telemetry)
+        Display._draw_status(display, snap)
+        assert page_status[-1] == (expected_text, expected_color)
 
 
 def _module_display(**overrides):
@@ -208,3 +263,82 @@ def test_module_view_falls_back_to_none_without_a_module():
     display = _module_display()
     assert Display._pick_module_view(
         display, {"rover_estop": True}) == "nothing"
+
+
+class FakePanel:
+    def __init__(self):
+        self.visible = False
+        self.options = {}
+
+    def grid(self):
+        self.visible = True
+
+    def grid_remove(self):
+        self.visible = False
+
+    def config(self, **kwargs):
+        self.options.update(kwargs)
+
+
+def test_main_module_panel_follows_mode_and_life_selection():
+    frames = {key: FakePanel() for key in ("arm", "auto", "carousel")}
+    panels = {key: SimpleNamespace(frame=frame)
+              for key, frame in frames.items()}
+    placeholder = FakePanel()
+    display = SimpleNamespace(
+        _module_view="life", _life_panel_key="carousel",
+        _module_panels=panels, _module_placeholder=placeholder,
+        _visible_module_panel="unset")
+    display._main_module_panel_key = (
+        lambda: Display._main_module_panel_key(display))
+    display._set_placeholder_text = (
+        lambda: Display._set_placeholder_text(display))
+
+    assert display._main_module_panel_key() == "carousel"
+    Display._show_main_module_panel(display)
+    assert frames["carousel"].visible
+    assert not frames["arm"].visible
+    assert not frames["auto"].visible
+    assert not placeholder.visible
+
+    display._module_view = "auto"
+    Display._show_main_module_panel(display)
+    assert frames["auto"].visible
+    assert not frames["arm"].visible
+    assert not frames["carousel"].visible
+
+    display._module_view = "arm"
+    Display._show_main_module_panel(display)
+    assert frames["arm"].visible
+    assert not frames["auto"].visible
+    assert not frames["carousel"].visible
+    assert not placeholder.visible
+
+    display._module_view = "nothing"
+    Display._show_main_module_panel(display)
+    assert placeholder.visible
+    assert placeholder.options["text"] == "Waiting for rover telemetry..."
+    assert not frames["arm"].visible
+
+
+def test_shift_page_keys_cycle_life_panels_in_life_mode():
+    cycles = []
+    pages = []
+    display = SimpleNamespace(
+        _module_view="life",
+        _cycle_life_panel=lambda delta: cycles.append(delta),
+        _switch_page=lambda delta: pages.append(delta),
+    )
+    event = SimpleNamespace(state=0x0001)  # Shift
+
+    assert Display._on_page_key(display, event, 1) == "break"
+    assert cycles == [1]
+    assert pages == []
+
+    display._module_view = "arm"
+    assert Display._on_page_key(display, event, -1) is None
+    assert pages == [-1]
+
+    event.state = 0
+    assert Display._on_page_key(display, event, 1) is None
+    assert pages == [-1, 1]

@@ -1,22 +1,22 @@
 # ------------------------------------------------------------------
 #                          SPEX ROVER 2026
 # ------------------------------------------------------------------
-# file name     : gui_arm_elements.py
-# purpose       : render the Arm module panel (joint table, pose, mode
-#                 chips, error banner) and its shared text helpers
+# file name     : arm.py
+# purpose       : Arm panel: joint table, pose, modes, and errors
+# created on    : 12/12/2026
 # ------------------------------------------------------------------
-"""Arm-specific rendering for the basestation display.
+"""Arm panel and its rendering helpers.
 
-``gui.Display`` hands the Arm telemetry to :class:`ArmPanel`, which owns
-the text widget tags, the joint/pose tables, the option chips and the
-command-rejection banner. Keeping it out of gui.py leaves that file with
-the module routing and the non-arm panels.
+This module owns everything the Arm module panel needs: the telemetry
+constants, the joint/pose tables, the option chips, the command-
+rejection banner, and the :class:`ArmPanel` wrapper.
 """
 
 import logging
 import time
 
-from basestation.keyboard import Keyboard
+from basestation.panels.base import (
+    TextPanel, editing_text, set_text, text_table)
 from basestation.protocol import error_text
 
 log = logging.getLogger(__name__)
@@ -114,38 +114,6 @@ ARM_ANGLE_KEYS = {
 }
 
 
-def text_table(headers, rows, indent="  ", min_width=4,
-               compact_first=False) -> list[str]:
-    """Bordered text table in the SpaceMouse readout style.
-
-    ``headers`` is the header row and ``rows`` are (label, *values).
-    Labels are left-aligned; headers and values are right-aligned in
-    columns at least ``min_width`` characters wide.  ``compact_first``
-    removes the padding around the first column so short row labels such
-    as the pose table's A/T/R sit tight against the border.
-    """
-    label_width = max(
-        min_width, len(str(headers[0])),
-        *(len(str(row[0])) for row in rows))
-    data_width = max(
-        min_width,
-        *(len(str(cell)) for row in rows for cell in row[1:]),
-        *(len(str(header)) for header in headers[1:]),
-    )
-
-    def line(cells) -> str:
-        values = [f"{str(cell):>{data_width}}" for cell in cells[1:]]
-        if compact_first:
-            return f"{indent}|{cells[0]}|" + " | ".join(values) + " |"
-        body = " | ".join(
-            [f"{str(cells[0]):<{label_width}}"] + values)
-        return f"{indent}| {body} |"
-
-    rendered = [line(headers)]
-    rendered.extend(line(row) for row in rows)
-    return rendered
-
-
 # Telemetry signals from the rover's arm_pose packet (centi-units).
 _POSE_SIGNALS = ("pose_x", "pose_y", "pose_z",
                  "pose_roll", "pose_pitch", "pose_yaw")
@@ -208,22 +176,8 @@ def teleop_active(snap) -> bool:
         return False
 
 
-def keyboard_key_lines(keys) -> list[str]:
-    """Device-panel readout showing only the keys currently in use."""
-    active = [str(key).upper() for key in keys if key and key != "?"]
-    body = " ".join(f"[{key}]" for key in active) if active else "(none)"
-    return ["Keyboard:", f"    {body}"]
-
-
-def arm_keyboard_lines(arm_keys: dict) -> list[str]:
-    """Device-panel readout for Arm keys that are currently held."""
-    return keyboard_key_lines(
-        Keyboard.key_for_arm(action)
-        for action, pressed in arm_keys.items() if pressed)
-
-
 def configure_tags(widget):
-    """Configure the Text tags used by the Arm module panel."""
+    """Configure the Text tags used by the Arm panel."""
     widget.tag_configure("header", foreground="#1c71d8")
     widget.tag_configure("label", foreground="#444444")
     widget.tag_configure("mode", foreground="#6a1b9a", background="#f3e8ff")
@@ -262,7 +216,7 @@ def configure_tags(widget):
         font=("TkDefaultFont", 11, "bold"))
 
 
-class ArmPanel:
+class ArmRenderer:
     """Renders Arm telemetry into a Text widget and tracks rejections."""
 
     def __init__(self, widget):
@@ -297,7 +251,7 @@ class ArmPanel:
         self._arm_keys_prev.clear()
 
     def draw(self, telemetry, snap=None):
-        """Colored arm state + joint table in the Arm module panel."""
+        """Colored arm state + joint table in the Arm panel."""
         snap = snap or {}
         if not arm_ready(telemetry):
             self._draw_not_ready(telemetry)
@@ -367,66 +321,61 @@ class ArmPanel:
         self._last_state = state_key
 
         widget = self.widget
-        top = widget.index("@0,0")
-        stick = widget.yview()[1] >= 0.999
-        widget.config(state="normal")
-        widget.delete("1.0", "end")
-        if telemetry.get("rover_estop"):
-            widget.insert(
-                "end", "E-STOP active: arm outputs inhibited\n", ("error",))
-        elif not telemetry.get("arm_enabled"):
-            widget.insert(
-                "end", "Arm disabled: outputs inhibited\n", ("off",))
-        if not angles_live:
-            # No motor angles: show the angle + RPY readouts and the error,
-            # with every setting/option hidden.
-            self._insert_joint_table(
-                widget, telemetry, locked, moving, show_state=False)
+        with editing_text(widget):
+            if telemetry.get("rover_estop"):
+                widget.insert(
+                    "end", "E-STOP active: arm outputs inhibited\n", ("error",))
+            elif not telemetry.get("arm_enabled"):
+                widget.insert(
+                    "end", "Arm disabled: outputs inhibited\n", ("off",))
+            if not angles_live:
+                # No motor angles: show the angle + RPY readouts and the error,
+                # with every setting/option hidden.
+                self._insert_joint_table(
+                    widget, telemetry, locked, moving, show_state=False)
+                self._insert_error(widget, show_error, error_age)
+                self._insert_footer(widget, telemetry, angles_live)
+                self._insert_pose(widget, telemetry)
+                return
+
+            self._insert_joint_table(widget, telemetry, locked, moving)
             self._insert_error(widget, show_error, error_age)
+            widget.insert("end", "\n")
+
+            # Target locks sit next to the limit types they constrain.  Joint
+            # drive is no longer exposed: the arm stays on position controls.
+            groups = (
+                ("Limits & Locks", (
+                    (ARM_OPTION_KEYS["FLIPPED"], "Flipped", flag_on("FLIPPED")),
+                    (ARM_OPTION_KEYS["PLANAR"], "Planar", toggles["PLANAR"]),
+                    (ARM_OPTION_KEYS["POSLOCK"], "Pos Lock",
+                     toggles["POSLOCK"]),
+                    (ARM_OPTION_KEYS["ORILOCK"], "Ori Lock",
+                     toggles["ORILOCK"]),
+                )),
+                ("Actions", (
+                    (ARM_OPTION_KEYS["FLIP"], "Flipping",
+                     flag_on("FLIP") or changing("flip")),
+                    (ARM_OPTION_KEYS["HOME"], "Home All",
+                     flag_on("HOME") or changing("home")),
+                    (ARM_OPTION_KEYS["GUIDE"], "Guide", guide_active),
+                    (ARM_OPTION_KEYS["REST"], "Rest", rest_active),
+                    (ARM_OPTION_KEYS["ZENITH"], "Zenith",
+                     flag_on("ZENITH") or changing("zenith")),
+                    (ARM_OPTION_KEYS["SOL"], "Solenoid", solenoid_active),
+                    (ARM_OPTION_KEYS["COBOT"], "Cobot", flag_on("COBOT")),
+                    (ARM_OPTION_KEYS["TYPING"], "Typing", flag_on("TYPING")),
+                    (ARM_OPTION_KEYS["CALIBRATION"], "Calib.",
+                     flag_on("CALIBRATION")),
+                )),
+            )
+            for title, rows in groups:
+                self._insert_options(widget, title, rows)
+
+            widget.insert("end", "Lock: 1-5   Lock All: L\n", ("off",))
+            widget.insert("end", "Home: Shift+1-5\n", ("off",))
             self._insert_footer(widget, telemetry, angles_live)
             self._insert_pose(widget, telemetry)
-            self._restore_view(widget, top, stick)
-            return
-
-        self._insert_joint_table(widget, telemetry, locked, moving)
-        self._insert_error(widget, show_error, error_age)
-        widget.insert("end", "\n")
-
-        # Target locks sit next to the limit types they constrain.  Joint
-        # drive is no longer exposed: the arm stays on position controls.
-        groups = (
-            ("Limits & Locks", (
-                (ARM_OPTION_KEYS["FLIPPED"], "Flipped", flag_on("FLIPPED")),
-                (ARM_OPTION_KEYS["PLANAR"], "Planar", toggles["PLANAR"]),
-                (ARM_OPTION_KEYS["POSLOCK"], "Pos Lock",
-                 toggles["POSLOCK"]),
-                (ARM_OPTION_KEYS["ORILOCK"], "Ori Lock",
-                 toggles["ORILOCK"]),
-            )),
-            ("Actions", (
-                (ARM_OPTION_KEYS["FLIP"], "Flipping",
-                 flag_on("FLIP") or changing("flip")),
-                (ARM_OPTION_KEYS["HOME"], "Home All",
-                 flag_on("HOME") or changing("home")),
-                (ARM_OPTION_KEYS["GUIDE"], "Guide", guide_active),
-                (ARM_OPTION_KEYS["REST"], "Rest", rest_active),
-                (ARM_OPTION_KEYS["ZENITH"], "Zenith",
-                 flag_on("ZENITH") or changing("zenith")),
-                (ARM_OPTION_KEYS["SOL"], "Solenoid", solenoid_active),
-                (ARM_OPTION_KEYS["COBOT"], "Cobot", flag_on("COBOT")),
-                (ARM_OPTION_KEYS["TYPING"], "Typing", flag_on("TYPING")),
-                (ARM_OPTION_KEYS["CALIBRATION"], "Calib.",
-                 flag_on("CALIBRATION")),
-            )),
-        )
-        for title, rows in groups:
-            self._insert_options(widget, title, rows)
-
-        widget.insert("end", "Lock: 1-5   Lock All: L\n", ("off",))
-        widget.insert("end", "Home: Shift+1-5\n", ("off",))
-        self._insert_footer(widget, telemetry, angles_live)
-        self._insert_pose(widget, telemetry)
-        self._restore_view(widget, top, stick)
 
     def _draw_not_ready(self, telemetry):
         """Replace stale arm data with a clear not-ready readout."""
@@ -442,13 +391,11 @@ class ArmPanel:
         self._last_state = state_key
 
         widget = self.widget
-        widget.config(state="normal")
-        widget.delete("1.0", "end")
-        widget.insert("end", "ARM NOT READY\n", ("telemetry_missing",))
-        widget.insert("end", reason + "\n", ("off",))
-        widget.insert("end", "\n", ("off",))
-        widget.insert("end", last_packet_line(telemetry) + "\n", ("header",))
-        widget.config(state="disabled")
+        with editing_text(widget):
+            widget.insert("end", "ARM NOT READY\n", ("telemetry_missing",))
+            widget.insert("end", reason + "\n", ("off",))
+            widget.insert("end", "\n", ("off",))
+            widget.insert("end", last_packet_line(telemetry) + "\n", ("header",))
 
     @staticmethod
     def _insert_options(widget, title, rows):
@@ -518,15 +465,6 @@ class ArmPanel:
                 changed_at is not None
                 and now - changed_at <= ARM_MOVING_WINDOW_SECONDS)
         return tuple(moving)
-
-    @staticmethod
-    def _restore_view(widget, top, stick):
-        """Keep the previous scroll position after a content rewrite."""
-        widget.config(state="disabled")
-        if stick:
-            widget.yview_moveto(1.0)
-        else:
-            widget.yview(top)
 
     @staticmethod
     def _insert_footer(widget, telemetry, angles_live):
@@ -610,3 +548,19 @@ def last_packet_line(telemetry):
     age = max(0.0, time.time() - received_at)
     stamp = time.strftime("%H:%M:%S", time.localtime(received_at))
     return f"Last: {stamp}   |  {int(age):02d}s ago"
+
+
+class ArmPanel(TextPanel):
+    key = "arm"
+    title = "Arm Control"
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.renderer = ArmRenderer(self.text)
+
+    def update(self, telemetry, snap, module_view="nothing"):
+        self.renderer.draw(telemetry, snap)
+
+    def reset(self):
+        self.renderer.reset()
+        set_text(self.text, "Waiting for rover telemetry...")
