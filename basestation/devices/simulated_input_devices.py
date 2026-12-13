@@ -30,7 +30,7 @@ from math import floor
 
 from basestation.devices.gamepads import (AXIS_MAX, AXIS_MIN, DEADBAND,
                                   DRIVE_SPEED_DEFAULT, N64, NEUTRAL, XBOX,
-                                  XBOX_STICKS, _defaults)
+                                  XBOX_STICKS, _defaults, expo_stick)
 from basestation.devices.keyboard import Keyboard, LIFE_SIGNALS
 from basestation.protocol import CONSTANTS, MSG
 from basestation.devices.spacemouse import SpaceMouse
@@ -151,7 +151,8 @@ class SimGamepads:
         if self.reverse_mode:
             multiplier = -multiplier
         for signal, value in self._stick_values.items():
-            converted = floor(multiplier * value * 100 + NEUTRAL)
+            shaped = expo_stick(value)
+            converted = floor(multiplier * shaped * 100 + NEUTRAL)
             self.states[XBOX][signal] = int(_clamp(
                 converted, AXIS_MIN, AXIS_MAX))
 

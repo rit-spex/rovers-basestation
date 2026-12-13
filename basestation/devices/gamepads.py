@@ -81,6 +81,19 @@ DEADBAND = CONSTANTS.TIMING.DEADBAND_THRESHOLD
 # fine for a boolean but revisit if a trigger ever needs analog values.
 TRIGGER_PRESS_RAW = float(os.environ.get("XBEE_TRIGGER_THRESHOLD", "0.05")) * 255
 
+# Stick response curve.  The normalized deflection is raised to this power
+# (preserving sign) so small movements stay gentle while full deflection is
+# unchanged.  The deadband is applied first.
+STICK_EXPO = 2.3
+
+
+def expo_stick(value: float) -> float:
+    """Apply the signed exponential response curve to a stick value."""
+    if value == 0.0:
+        return 0.0
+    return (1.0 if value > 0 else -1.0) * abs(value) ** STICK_EXPO
+
+
 # Start stationary even though the shared protocol default is 25%; the
 # operator must deliberately dial the drive speed up.
 DRIVE_SPEED_DEFAULT = 0
@@ -381,7 +394,8 @@ class Gamepads:
         if self.reverse_mode:
             multiplier = -multiplier
         for signal, value in self._stick_values.items():
-            converted = floor(multiplier * value * 100 + NEUTRAL)
+            shaped = expo_stick(value)
+            converted = floor(multiplier * shaped * 100 + NEUTRAL)
             self.states[XBOX][signal] = max(AXIS_MIN, min(AXIS_MAX, converted))
 
     def _adjust_auto_state(self, delta):

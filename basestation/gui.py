@@ -134,6 +134,7 @@ class Display:
     def _build_ui(self):
         # Imported here so the headless display never needs tkinter.
         from basestation.pages.spectrometer_page import SpectrometerPage
+        from basestation.pages.telemetry_page import TelemetryPage
 
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
@@ -151,6 +152,8 @@ class Display:
         self.spectrometer = SpectrometerPage(notebook)
         notebook.add(self.spectrometer.frame, text="Spectrometer")
         self._spectrometer_tab = str(self.spectrometer.frame)
+        self.telemetry_page = TelemetryPage(notebook)
+        notebook.add(self.telemetry_page.frame, text="Telemetry")
         if self.with_sim_inputs:
             self.sim_inputs_page = SimInputsPage(notebook)
             notebook.add(self.sim_inputs_page.frame, text="Sim Inputs")
@@ -279,6 +282,7 @@ class Display:
                 self._show_main_module_panel()
                 self.life_page.update(snap)
                 self.spectrometer.update(telemetry)
+                self.telemetry_page.update(telemetry)
         except Exception:
             log.exception("GUI refresh error")
         self.root.after(REFRESH_PERIOD_MS, self._refresh)
@@ -298,6 +302,9 @@ class Display:
         if page is not None:
             page.clear()
         page = getattr(self, "spectrometer", None)
+        if page is not None:
+            page.clear()
+        page = getattr(self, "telemetry_page", None)
         if page is not None:
             page.clear()
         self._module_view = "nothing"

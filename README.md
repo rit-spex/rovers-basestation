@@ -274,6 +274,31 @@ The sweep arrives in the `spectrum` telemetry message. `start_nm` and
 carry 0-255 intensity samples. The page shows a waiting message until the
 first complete sweep arrives.
 
+### Telemetry page
+
+The **Telemetry** tab shows the BMS and Sensors cards side by side. The
+BMS card displays pack voltage, the six cell voltages and percentages
+(percentages in bold), and the current-sense lines for the 4x 36 V,
+4x 24 V, 2x 12 V, and 2x 5 V rails. The Sensors card displays the GPS
+position/fix and the 9-DOF IMU orientation plus its accel, gyro, and
+magnetometer axes.
+
+The page reads these telemetry keys:
+
+```text
+battery_voltage, battery_percent,
+cell_1_voltage ... cell_6_voltage, cell_1_percent ... cell_6_percent,
+current_36v_1 ... current_36v_4, current_24v_1 ... current_24v_4,
+current_12v_1 ... current_12v_2, current_5v_1 ... current_5v_2,
+gps_latitude, gps_longitude, gps_altitude, gps_speed, gps_fix,
+gps_satellites,
+imu_roll, imu_pitch, imu_yaw,
+imu_accel_x/y/z, imu_gyro_x/y/z, imu_mag_x/y/z
+```
+
+Both cards render their full layout immediately, before the first telemetry
+packet, and use `-` for any field the rover has not sent yet.
+
 ### Basestation panels and Life Detection page
 
 A status pill at the right edge of the notebook tab strip shows the rover
@@ -312,8 +337,10 @@ that `0` can run the second stepper).
 
 Drive speed starts at **0%**, so the sticks stay neutral until you hold
 START + D-pad right to raise it. The Xbox readout shows the scaled `Signal`
-row and the raw `Sticks` row, so stick motion is visible even at 0%. While
-the rover reports E-STOP, drive speed is forced back to **0%**.
+row and the raw `Sticks` row, so stick motion is visible even at 0%. The
+sticks use a signed 2.3-exponent response curve, which keeps small
+movements gentle while leaving full deflection unchanged. While the rover
+reports E-STOP, drive speed is forced back to **0%**.
 
 Keyboard settings follow the selected module mode: Life Detection mode uses
 the life keys, Arm mode uses the arm bindings derived from
@@ -383,6 +410,7 @@ basestation/
   gui.py         tkinter GUI + headless fallback
   panels/        vertical info panels, one self-contained module each:
                  base.py, status.py, inputs.py, arm.py, autonomous.py,
+                 bms.py, sensors.py, telemetry_render.py,
                  life_base.py, life_render.py,
                  life_scooper.py, life_carousel.py, life_reservoir.py,
                  spectrometer.py, spectrum_data.py
@@ -392,6 +420,7 @@ basestation/
                  basestation_page.py (sidebar + module panels),
                  life_page.py (three Life columns),
                  spectrometer_page.py (Spectrometer panel + plot),
+                 telemetry_page.py (BMS + Sensors cards),
                  sim_inputs_page.py (on-screen simulation controls)
   protocol.py    shared rovers-protocol import shim
 tools/           debug_gamepad.py, gps_reader.py, spacemouse_lcd.py,

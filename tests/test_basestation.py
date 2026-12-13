@@ -194,14 +194,18 @@ def test_stick_deadband_speed_and_clamp():
     pads.handle_event(XBOX, "ABS_Y", 32767)
     assert pads.states[XBOX]["AXIS_LY"] == 0
 
-    # floor boundary raws where raw/32767 scaling would be off by one
-    # against the old basestation, just for b4b wire compat
+    # Half deflection follows the 2.3 response curve: 0.5**2.3 ~ 0.203.
     pads.reverse_mode = False
+    pads.drive_speed = 100
+    pads.handle_event(XBOX, "ABS_Y", 16384)
+    assert pads.states[XBOX]["AXIS_LY"] == 120
+
+    # floor boundary raws after the response curve
     pads.handle_event(XBOX, "ABS_Y", -32440)
-    assert pads.states[XBOX]["AXIS_LY"] == 1
+    assert pads.states[XBOX]["AXIS_LY"] == 2
     pads.drive_speed = 25
     pads.handle_event(XBOX, "ABS_Y", -31129)
-    assert pads.states[XBOX]["AXIS_LY"] == 76
+    assert pads.states[XBOX]["AXIS_LY"] == 77
 
 
 def test_reverse_mode_swaps_sticks_on_the_wire():
